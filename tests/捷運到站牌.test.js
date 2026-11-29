@@ -390,30 +390,42 @@ test('出發時間規劃也可以換站：選好課、傳位置，再按別的�
   assert.match(again.altText, /走到北投站約 6 分鐘/);
 });
 
-test('預估結果卡（11/29 團隊設計稿）：預估進站時間、排隊說明精簡、下一班備選、尖峰建議國中並列出比例', () => {
+test('預估結果卡（11/29 團隊設計稿，從家裡傳位置也是精簡版）：預估進站時間、排隊說明精簡、下一班只列到東吳、不放替代上車地點', () => {
   const card = require('./sample-cards').sampleCards().預估到達時間尖峰;
   const words = [];
   require('./helpers').walk(card.contents, n => { if (n.type === 'text') words.push(n.text); });
   const all = words.join('\n');
-  assert.match(all, /02 557 搭乘建議\n建議班次\n09:\d\d–09:\d\d\n預估進站時間\n排隊機率/);
-  const qm = all.match(/排隊機率\n(\d+)%\n可能需要排隊，若沒搭上可搭下一班。/);
-  assert.ok(qm, '尖峰：可能需要排隊');
-  // 大字下面：第一台會留人的機率、沒搭上幾點到（11/29 團隊決定）
-  assert.match(all, new RegExp('預計抵達東吳\\n09:\\d\\d–09:\\d\\d\\n從石牌站出發\\n第一台約 ' + qm[1] + '% 會留人\\n沒搭上：09:\\d\\d–\\d\\d:\\d\\d 到東吳'));
-  assert.match(all, /下一班備選\n進站時間\n這台之後約 \d+–\d+ 分\n抵達東吳/);
-  assert.match(all, /下一班備選\n進站時間/, '下一班備選不再加說明小字');
-  // 09:25 是尖峰 → 建議國中，列出國中和士林站的比例
-  assert.match(all, new RegExp('03 替代上車地點\\n士林國中站\\n\\d+%\\n預估排隊機率\\n士林站排隊機率 ' + qm[1] + '%，建議改至此站上車，預計抵達時間相近。'));
-  assert.doesNotMatch(all, /💡|首選班次|更推薦的上車地點/);
+  assert.match(all, /預計抵達東吳\n09:\d\d–09:\d\d\n從石牌站出發\n01 前往士林站/, '大字下面只有出發地');
+  assert.match(all, /02 557 搭乘建議\n建議班次\n09:\d\d–09:\d\d\n預估進站時間\n排隊機率\n\d+%\n可能需要排隊，若沒搭上可搭下一班。/);
+  assert.match(all, /下一班備選\n預計抵達東吳\n09:\d\d–\d\d:\d\d/);
+  assert.doesNotMatch(all, /會留人|沒搭上：|替代上車地點|這台之後|💡|首選班次/);
+  // 純文字版（通知預覽、訊息紀錄）還是完整的：沒搭上幾點到、建議國中
+  assert.match(card.altText, /⏭️ 下一台在這台之後約 .+分來；錯過這台，.+ 到東吳/);
+  assert.match(card.altText, /尖峰建議走去士林國中站牌排/);
+});
+
+test('我已經在士林站（11/29 設計稿）：大字下面只有出發地、下一班只列預計抵達東吳、不放替代上車地點', () => {
+  const env = loadBot(ALL);
+  env.setNow('2026-11-25T09:30:00+08:00');
+  const card = env.call('etaFromShilin_');
+  const words = [];
+  require('./helpers').walk(card.contents, n => { if (n.type === 'text') words.push(n.text); });
+  const all = words.join('\n');
+  assert.match(all, /預計抵達東吳\n09:\d\d–\d\d:\d\d\n從捷運士林站出發\n01 走到 557 站牌\n步行約 5 分鐘\n09:35/);
+  assert.match(all, /下一班備選\n預計抵達東吳\n\d\d:\d\d–\d\d:\d\d/);
+  assert.doesNotMatch(all, /會留人|沒搭上：|替代上車地點|這台之後/);
+  assert.match(all, /排隊機率\n\d+%/, '排隊機率條還在');
 });
 
 test('沒有 557 預測的時段（假日、07:00–18:30 以外）：捷運那段照算，557 說沒有預測（11/29 團隊設計稿）', () => {
   // 我已經在士林站（週三 21:50）
   const card = require('./sample-cards').sampleCards()['我已經在士林站：沒有預測'];
-  assert.match(card.altText, /^目前無法預測抵達東吳時間\n預計 21:55 抵達 557 站牌\n從捷運士林站出站 21:50\n步行至站牌（約 5 分鐘） 21:55\n目前僅提供平日 07:00–18:30 的 557 班次預測/);
+  // 人已經在士林站、沒有 557 預測：不用再走到站牌（11/29）
+  assert.match(card.altText, /^目前無法預測抵達東吳時間\n目前在捷運士林站 21:50\n目前僅提供平日 07:00–18:30 的 557 班次預測/);
+  assert.doesNotMatch(card.altText, /步行至站牌/);
   const json = JSON.stringify(card.contents);
   assert.match(json, /"text":"預估到達時間"/);
-  assert.match(json, /"text":"21:55","size":"xxl","color":"#A63A2B"/);
+  assert.match(json, /"text":"21:50","size":"xxl","color":"#A63A2B"/);
   assert.match(json, /"text":"ⓘ 目前無法預測 557 班次","size":"md","color":"#A63A2B"/);
   assert.deepEqual(buttonsOf(card), [['再查一次', '我已經在士林站'], ['⏰ 出發時間規劃', '出發時間規劃']]);
 
@@ -422,8 +434,11 @@ test('沒有 557 預測的時段（假日、07:00–18:30 以外）：捷運那�
   env.walkSeconds = () => 6 * 60;
   env.setNow('2026-11-28T14:40:00+08:00');
   const r = env.call('etaFromLocation_', SHIPAI[0], SHIPAI[1], 'A');
-  assert.match(r.altText, /^目前無法預測抵達東吳時間\n預計 \d\d:\d\d 抵達 557 站牌\n步行至石牌站（約 6 分鐘） 14:46\n搭乘捷運抵達士林站 \d\d:\d\d\n步行至站牌（約 5 分鐘） \d\d:\d\d\n今天是假日，目前僅提供平日 07:00–18:30 的 557 班次預測/);
+  // 沒有 557 預測：不用再走到站牌，算到士林站就好（11/29 設計稿）
+  assert.match(r.altText, /^目前無法預測抵達東吳時間\n預計 (\d\d:\d\d) 抵達士林站\n步行至石牌站（約 6 分鐘） 14:46\n搭乘捷運抵達士林站 \1\n今天是假日，目前僅提供平日 07:00–18:30 的 557 班次預測/);
+  assert.doesNotMatch(r.altText, /步行至站牌/);
   const words = [];
   require('./helpers').walk(r.contents, n => { if (n.type === 'text') words.push(n.text); });
-  assert.ok(words.includes('01 前往士林站') && words.includes('02 前往 557 站牌'), words.join('、'));
+  assert.ok(words.includes('01 前往士林站') && !words.includes('02 前往 557 站牌'), words.join('、'));
+  assert.ok(words.includes('預計抵達士林站時間'), words.join('、'));
 });
