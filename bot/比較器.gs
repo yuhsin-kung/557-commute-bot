@@ -81,10 +81,13 @@ function compareReply_(text, uid) {
   if (q.intent === '回家') return busReply_(1, ['東吳大學(錢穆故居)'], '557 東吳 → 士林');
   if (q.intent === '天氣') return rainReply_(uid);
   if (q.intent === '站牌') return stationReply_(); // 站位變更.gs
-  // 純其他且不是問句解析 v1 要交 JSON 的情況才閒聊；farOrigin／incompleteFuture／farDay／localNonOrigin 走 compareQuery_
-  const pureOther = q.intent === '其他' && !q.building && !q.arriveTime
-    && !q.farOrigin && !q.incompleteFuture && !q.farDay && !q.localNonOrigin;
-  if (pureOther) return chatReply_(text);
+  // 純其他（無旗標）才閒聊；帶 v1 旗標的「其他」在既有退路仍是 menuUnknown_，不進 compareQuery_、不閒聊
+  const isOtherBare = q.intent === '其他' && !q.building && !q.arriveTime;
+  if (isOtherBare) {
+    const flagged = q.farOrigin || q.incompleteFuture || q.farDay || q.localNonOrigin;
+    if (!flagged) return chatReply_(text);
+    return menuUnknown_();
+  }
   return compareQuery_(q, text);
 }
 

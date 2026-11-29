@@ -352,3 +352,45 @@ test('B-3: farOrigin／incompleteFuture／farDay／localNonOrigin 不呼叫閒�
   env.call('compareReply_', '今天好累');
   assert.ok(chatCalls <= 1, '純其他最多一次閒聊');
 });
+
+test('B-4: 帶 v1 旗標的「其他」在 Gemini 失敗或仍回其他時仍是 menuUnknown_，不進補時間、不閒聊', () => {
+  const env = boot();
+  env.props.GEMINI_API_KEY = 'test';
+  const sentences = ['晚上好冷', '星期三好累'];
+  // 直接覆寫兩種情況
+  const runCase = (label, gemReturn) => {
+    let chatCalls = 0;
+    env.run('parseWithGemini_ = function(){ return ' + JSON.stringify(gemReturn) + '; };');
+    env.onFetch = (url) => {
+      if (url.includes('generativelanguage')) { chatCalls++; return { code: 200, body: {} }; }
+      return null;
+    };
+    sentences.forEach(s => {
+      chatCalls = 0;
+      const ans = env.call('compareReply_', s);
+      const txt = textOf(ans);
+      assert.match(txt, /看不太懂/, label + ' ' + s + ' 應是看不懂');
+      assert.match(JSON.stringify(ans), /看不懂這句話/, label + ' ' + s + ' badge');
+      assert.doesNotMatch(txt, /請告訴我第幾節/, label + ' ' + s + ' 不得進出門時間流程');
+      assert.doesNotMatch(txt, /後天或星期幾/, label + ' ' + s + ' 不得後天文案');
+      assert.doesNotMatch(txt, /請補上課時間/, label + ' ' + s + ' title 不得為請補上課時間');
+      assert.equal(chatCalls, 0, label + ' ' + s + ' 不得呼叫閒聊 Gemini');
+    });
+  };
+  runCase('失敗', null);
+  runCase('仍回其他', { intent: '其他' });
+
+  // 回歸：純其他「今天好累」閒聊成功時仍走閒聊，不得變回看不懂
+  let chatCalls = 0;
+  env.onFetch = (url) => {
+    if (url.includes('generativelanguage')) {
+      chatCalls++;
+      return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ commuteChat: true, reply: '通勤辛苦了，可以早點出門。' }) }] } }] } };
+    }
+    return null;
+  };
+  const ok = env.call('compareReply_', '今天好累');
+  assert.ok(chatCalls <= 1, '純其他最多一次閒聊');
+  assert.match(textOf(ok), /通勤辛苦了/);
+  assert.doesNotMatch(textOf(ok), /看不太懂/);
+});
