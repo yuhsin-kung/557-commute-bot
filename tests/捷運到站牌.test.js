@@ -149,12 +149,24 @@ test('以車為主：第一台幾點來、上不去的機率、搭上幾點到�
   assert.match(lines[1], /約 \d+% 的時候第一台會留人，排在後面可能上不去，就搭下一台/);
   assert.match(lines[2], /^🏫 搭上這台：09:\d\d–09:\d\d 到東吳$/);
   assert.match(lines[3], /^⏭️ 下一台 09:\d\d–\d\d:\d\d 來；錯過這台，\d\d:\d\d–\d\d:\d\d 到東吳$/);
-  assert.match(lines[4], /建議走去士林國中站牌排：同一台車/);
+  assert.match(lines[4], /建議走去士林國中站牌排：約 09:\d\d–09:\d\d 有一台經過國中，在國中先上車比較不用排，09:\d\d–09:\d\d 到東吳/);
   const off = env.call('p557Lines_', new Date('2026-11-25T11:10:00+08:00'));
   assert.match(off[1], /通常不用排/);
   assert.equal(off.length, 4, '上不去機率低：不用建議走去國中');
   const b = plain(env.call('p557Bus_', new Date('2026-11-25T09:05:00+08:00')));
   assert.ok(new Date(b.late) > new Date(b.early), '記錄用：最早（搭上）＜最晚（錯過）');
+});
+
+test('建議走去國中：國中站牌自己的預測不會比較晚到東吳才建議（車先過國中，約 3 分後才到捷運站）', () => {
+  const env = loadBot(ALL);
+  const at = t => new Date('2026-11-25T' + t + ':00+08:00');
+  const b = plain(env.call('p557Bus_', at('09:15')));
+  assert.equal(b.tip, true, '09:15：士林站第一台會留人約 40%，國中約 2%，去國中不會比較晚');
+  assert.match(b.jhsPass, /^09:1\d–09:\d\d$/, '國中那台經過的時間從到站牌（09:15）開始算');
+  const card = JSON.stringify(env.call('etaTipOf_', b));
+  assert.match(card, /有一台 557 經過國中，在國中先上車比較不用排，到校不會比較晚/);
+  assert.equal(plain(env.call('p557Bus_', at('09:25'))).tip, false, '09:25：去國中平均比較晚到，不建議');
+  assert.equal(plain(env.call('p557Bus_', at('09:35'))).tip, false, '09:35：車在國中就滿了，兩邊一樣');
 });
 
 test('接到 557：週末、晚上沒有預測；不是尖峰也給範圍', () => {
@@ -376,7 +388,7 @@ test('出發時間規劃也可以換站：選好課、傳位置，再按別的�
   assert.match(again.altText, /走到北投站約 6 分鐘/);
 });
 
-test('預估結果卡（11/28 團隊設計稿）：建議班次、排隊說明精簡、下一班備選有用途說明、士林站比較難上時建議國中', () => {
+test('預估結果卡（11/28 團隊設計稿）：建議班次、排隊說明精簡、下一班備選有用途說明；去國中不會比較早到就不建議', () => {
   const card = require('./sample-cards').sampleCards().預估到達時間尖峰;
   const words = [];
   require('./helpers').walk(card.contents, n => { if (n.type === 'text') words.push(n.text); });
@@ -387,9 +399,8 @@ test('預估結果卡（11/28 團隊設計稿）：建議班次、排隊說明�
   assert.match(all, /這個時段約 \d+% 的時候第一台會留人（用車上人數推估），排在後面可能上不去，可改搭下一班。|這個時段大多可以直接上車。/);
   assert.doesNotMatch(all.match(/這個時段[^\n]*/)[0], /到東吳|\d\d:\d\d/, '排隊說明不重複抵達時間');
   assert.match(all, /下一班備選\n若錯過目前班次，可參考下一班預估時間。/);
-  // 09:25 到站牌：士林站第一台會留人約 40%（11/26 09:21、11/27 09:24 塞滿，下一台比平常多上 23–32 人），同一台在國中只有約 2% → 建議國中
-  assert.match(all, /💡 03 替代上車地點\n士林國中站/);
-  assert.match(all, /從捷運士林站走到士林國中站約 5 分鐘。/);
+  // 09:25 到站牌：士林站第一台會留人約 40%，但走去國中平均反而比較晚到東吳（車先過國中，國中這邊等到的常是下一台）→ 不建議
+  assert.doesNotMatch(all, /替代上車地點/);
 });
 
 test('沒有 557 預測的時段（假日、07:00–18:30 以外）：捷運那段照算，557 說沒有預測（11/29 團隊設計稿）', () => {

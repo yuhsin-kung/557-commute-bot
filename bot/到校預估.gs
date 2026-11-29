@@ -159,7 +159,7 @@ function p557Both_(atStop) {
 /**
  * 以車為主（11/28 團隊建議，11/29 換成有效班次模型）：「你到站牌之後第一台幾點來、上不上得去、搭上幾點到、下一台幾點來、錯過幾點到」。
  * 時間用捷運士林站當基準（同一台車在國中上車，到東吳時間一樣）。給 now 就抓即時資料「上一台幾點過站」用上一班推算。
- * 回傳 { lines, early, late, peak, qm, qj, tip, how, first, arrive, next, nextArrive }，沒有預測回 null
+ * 回傳 { lines, early, late, peak, qm, qj, tip, how, jhsPass, first, arrive, next, nextArrive }，沒有預測回 null
  */
 function p557Bus_(atStop, now) {
   const stop = '捷運士林站';
@@ -181,9 +181,15 @@ function p557Bus_(atStop, now) {
     `🏫 搭上這台：${span(r.school)} 到東吳`,
     `⏭️ 下一台 ${span(r.next)} 來；錯過這台，${span(r.nextSchool)} 到東吳`,
   ];
-  const tip = qm - qj >= 15;
-  if (tip) lines.push(`💡 建議走去士林國中站牌排：同一台車，國中先上車，比較上得去（這個時段同一台在國中留人約 ${qj}%）`);
-  return { lines, early: at(Math.floor(r.school[0])), late: at(Math.ceil(r.nextSchool[2])), peak: qm >= 10, qm, qj, tip, how,
+  // 建議走去國中（同一條路線，車先過國中、約 3 分後才到捷運站）：在國中先上車，不用跟捷運站一起排。
+  // 兩個站牌都走 5 分，所以用國中站牌自己的預測：走到國中之後第一台幾點經過國中、幾點到東吳。
+  // 跟捷運站比「平均幾點到東吳」：捷運站要算進「第一台會留人就搭下一台」；國中不會比較晚才建議
+  const rj = p557Predict_('士林國中', atStop, now || null, now ? p557LastPass_('士林國中', now) : null);
+  const expect = (x, pct) => x.school[1] + pct / 100 * (x.nextSchool[1] - x.school[1]);
+  const tip = !!rj && qm - qj >= 15 && expect(rj, p557Skip_('士林國中', minute).pct) <= expect(r, qm) + 0.5;
+  const jhsPass = rj ? span(rj.first) : '';
+  if (tip) lines.push(`💡 建議走去士林國中站牌排：約 ${jhsPass} 有一台經過國中，在國中先上車比較不用排，${span(rj.school)} 到東吳（這個時段同一台在國中留人約 ${qj}%）`);
+  return { lines, early: at(Math.floor(r.school[0])), late: at(Math.ceil(r.nextSchool[2])), peak: qm >= 10, qm, qj, tip, how, jhsPass,
     first: span(r.first), arrive: span(r.school), next: span(r.next), nextArrive: span(r.nextSchool) };
 }
 
@@ -301,7 +307,8 @@ function etaBusSection_(b, title) {
 
 function etaTipOf_(b) {
   return b.tip ? { title: '03 替代上車地點', name: '士林國中站', pct: Math.round(b.qj) + '%', pctLabel: '預估排隊機率',
-    text: '同一班 557，建議改至士林國中站上車，排隊機率較低。', extra: '從捷運士林站走到士林國中站約 5 分鐘。' } : null;
+    text: '約 ' + b.jhsPass.replace(/^約 /, '') + ' 有一台 557 經過國中，在國中先上車比較不用排，到校不會比較晚。',
+    extra: '從捷運士林站走到士林國中站約 5 分鐘；車會先經過國中，約 3 分後才到捷運站。' } : null;
 }
 
 /** 預估到達時間：spec：{ origin, leg: { title, note, rows }, bus, alt } */
