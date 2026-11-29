@@ -75,11 +75,13 @@ const WEATHER_EXAM_EXTRA_MIN = 20; // 隔天降雨機率 60% 以上或考試週�
 // ===== 主流程 =====
 
 function compareReply_(text, uid) {
+  const trimmed = String(text || '').trim();
+  if (isGreeting_(trimmed)) return greetingReply_(trimmed);
   const q = parseQuestion_(text);
   if (q.intent === '回家') return busReply_(1, ['東吳大學(錢穆故居)'], '557 東吳 → 士林');
   if (q.intent === '天氣') return rainReply_(uid);
   if (q.intent === '站牌') return stationReply_(); // 站位變更.gs
-  if (q.intent === '其他' && !q.building && !q.arriveTime) return menuUnknown_(); // 選單.gs：看不懂就給按鈕
+  if (q.intent === '其他' && !q.building && !q.arriveTime) return chatReply_(text);
   return compareQuery_(q, text);
 }
 
@@ -338,6 +340,9 @@ function planReply_(originName, building, classAt, isTomorrow) {
  */
 function parseQuestion_(text) {
   const byRules = parseWithRules_(text);
+  const pureOther = byRules.intent === '其他' && !byRules.building && !byRules.arriveTime
+    && !byRules.farOrigin && !byRules.incompleteFuture && !byRules.farDay && !byRules.localNonOrigin;
+  if (pureOther) return byRules;
   const fullyHandled = !byRules.farOrigin && !byRules.incompleteFuture && !byRules.farDay && !byRules.localNonOrigin
     && (byRules.arriveTime || byRules.building || byRules.intent !== '其他');
   if (fullyHandled) return byRules;
@@ -579,4 +584,71 @@ function 測試比較器() {
   ['8點在D棟上課', '明天早八 H棟 我要幾點出門', '我從劍南路站出發，第三節在一教', '我現在要去學校'].forEach(t => {
     console.log('【' + t + '】\n' + plain_(compareReply_(t)) + '\n');
   });
+}
+
+/** 打招呼、謝謝、你是誰：固定短句＋選單，不呼叫任何 Gemini */
+function isGreeting_(text) {
+  return /^(嗨|你好|哈囉|早安|晚安|謝謝|你是誰)[!！]*$/.test(String(text || '').trim());
+}
+
+function greetingReply_(text) {
+  const cleaned = String(text || '').trim().replace(/[!！]/g, '');
+  if (cleaned === '你是誰') {
+    const intro = menuWelcome_()[0];
+    return [intro, menuCard_()];
+  }
+  const short = /謝謝/.test(cleaned) ? '不客氣，有需要再問我 🚌' : '嗨！有需要查出門時間或 557，可點下面選單 🚌';
+  return choices_(short,
+    MENU.filter(c => !c.hidden).map(c => [c.emoji + ' ' + c.name, c.name]),
+    { title: '東吳通勤達人', badge: '打招呼', primary: false, menu: false });
+}
+
+/** 純其他：最多一次閒聊 Gemini，非通勤或失敗仍 menuUnknown_ */
+function chatReply_(text) {
+  const r = chatWithGemini_(text);
+  if (r && r.commuteChat === true && r.reply && String(r.reply).trim()) {
+    const reply = String(r.reply).trim();
+    return choices_(reply,
+      MENU.filter(c => !c.hidden).map(c => [c.emoji + ' ' + c.name, c.name]),
+      { title: '東吳通勤達人', badge: '通勤閒聊', primary: false, menu: false });
+  }
+  return menuUnknown_();
+}
+
+function chatWithGemini_(text) {
+  const key = PROPS.getProperty('GEMINI_API_KEY');
+  if (!key) return null;
+  const body = {
+    contents: [{ parts: [{ text: text }] }],
+    systemInstruction: { parts: [{ text:
+      '你是東吳通勤達人。判斷使用者這句話是不是跟通勤、出門、557、捷運、公車到東吳有關的隨口問。\n'
+      + '如果是，commuteChat 設 true，reply 給一句很短的友善回應（不超過兩句），絕對不准編造任何公車或捷運的時刻、班次、幾點到、幾分。\n'
+      + '如果不是通勤相關，commuteChat 設 false，reply 留空。只回 JSON。' }] },
+    generationConfig: {
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          commuteChat: { type: 'BOOLEAN' },
+          reply: { type: 'STRING' },
+        },
+        required: ['commuteChat', 'reply'],
+      },
+    },
+  };
+  try {
+    const res = UrlFetchApp.fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent', {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { 'x-goog-api-key': key },
+      payload: JSON.stringify(body),
+      muteHttpExceptions: true,
+    });
+    if (res.getResponseCode() !== 200) return null;
+    const q = JSON.parse(JSON.parse(res.getContentText()).candidates[0].content.parts[0].text);
+    return q;
+  } catch (err) {
+    console.error(err);
+    return null;
+  }
 }

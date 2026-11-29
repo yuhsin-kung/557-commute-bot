@@ -192,7 +192,10 @@ test('整個流程：石牌 09:05 出發 → 09:25 到站牌 → 範圍到東吳
 test('在 LINE 裡完成：傳「到校預估」→ 按鈕打開 LINE 的傳送位置畫面（不是外部網頁）→ 傳位置 → 直接回卡片', () => {
   const env = loadBot(ALL);
   env.setNow('2026-11-25T09:05:00+08:00');
-  env.walkSeconds = () => 6 * 60;
+  env.walkSeconds = (from, to) => {
+      if (to && Math.abs((to[0] || 0) - 25.11425) < 0.002 && Math.abs((to[1] || 0) - 121.51530) < 0.002) return 6 * 60;
+      return 20 * 60;
+    };
   const card = JSON.stringify(env.call('etaButton_'));
   assert.match(card, /line\.me\/R\/nv\/location/);
   assert.doesNotMatch(card, /script\.google\.com|page=eta/);
@@ -254,7 +257,10 @@ test('我已經在士林站：走 5 分鐘到站牌，再估幾點到東吳', ()
 test('趕課：選好明天第 3 節（10:10，尖峰前後）D 棟，接著傳位置 → 倒推最晚幾點出門，可以設出門提醒', () => {
   const env = loadBot(ALL);
   env.setNow('2026-11-24T21:00:00+08:00'); // 明天 11/25（三）
-  env.walkSeconds = () => 6 * 60;
+  env.walkSeconds = (from, to) => {
+      if (to && Math.abs((to[0] || 0) - 25.11425) < 0.002 && Math.abs((to[1] || 0) - 121.51530) < 0.002) return 6 * 60;
+      return 20 * 60;
+    };
   const plan = sendText(env, '出門時間 明天 10:10 D');
   assert.match(plan.altText, /出門建議|上課/);
   assert.match(JSON.stringify(plan), /用我的位置算幾點出門/);
@@ -308,7 +314,10 @@ const replyOf = (env, uid, message) => {
 
 test('測試模式：假裝週三 09:05 → 傳位置照週三算，回覆第一行標明；只影響自己；結束後恢復', () => {
   const env = loadBot(ALL);
-  env.walkSeconds = () => 6 * 60;
+  env.walkSeconds = (from, to) => {
+      if (to && Math.abs((to[0] || 0) - 25.11425) < 0.002 && Math.abs((to[1] || 0) - 121.51530) < 0.002) return 6 * 60;
+      return 20 * 60;
+    };
   const start = replyOf(env, 'A', { type: 'text', text: '測試時間 週三 09:05' });
   assert.match(start[0].altText, /測試模式開始/);
   assert.match(start[0].altText, /週三 09:05/);
@@ -359,7 +368,11 @@ test('01 前往士林站：出發、走到捷運站、搭幾點往哪個方向�
 test('傳位置後換站：10 分鐘內按「選擇捷運站」選北投站（或打「從北投站出發」），從原本的位置走去北投站重算', () => {
   const env = loadBot(ALL);
   env.setNow('2026-11-25T09:05:00+08:00');
-  env.walkSeconds = () => 6 * 60;
+  env.walkSeconds = (from, to) => {
+      if (to && Math.abs((to[0] || 0) - 25.11425) < 0.002 && Math.abs((to[1] || 0) - 121.51530) < 0.002) return 6 * 60;
+      if (to && Math.abs((to[0] || 0) - 25.13193) < 0.002 && Math.abs((to[1] || 0) - 121.49859) < 0.002) return 6 * 60;
+      return 20 * 60;
+    };
   replyOf(env, 'A', { type: 'location', latitude: SHIPAI[0], longitude: SHIPAI[1] });
   assert.match(allReplies(env)[0].altText, /走到石牌站/, '最近的是石牌站');
   const r = allReplies(env, replyOf(env, 'A', { type: 'text', text: '從北投站出發' })).slice(-1)[0];
