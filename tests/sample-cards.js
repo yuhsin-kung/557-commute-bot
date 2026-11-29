@@ -95,7 +95,11 @@ function sampleCards() {
   const reminder = env.call('buildReminder_', new Date('2026-10-13T12:00:00+08:00'));
   keep('推播：雨天提醒', env.call('choices_', reminder.message, reminder.buttons, { title: reminder.title, menu: false }));
   // 預估到達時間（團隊設計稿的樣子）：尖峰從石牌出發、離峰已經在士林站
-  env.walkSeconds = () => 6 * 60;
+  env.walkSeconds = (from, to) => {
+      if (to && Math.abs((to[0] || 0) - 25.11425) < 0.002 && Math.abs((to[1] || 0) - 121.51530) < 0.002) return 6 * 60;
+      if (to && Math.abs((to[0] || 0) - 25.13193) < 0.002 && Math.abs((to[1] || 0) - 121.49859) < 0.002) return 6 * 60;
+      return 20 * 60;
+    };
   env.setNow('2026-11-25T09:05:00+08:00');
   keep('預估到達時間：入口', env.call('etaButton_'));
   keep('選擇捷運站', env.call('etaPickStation_', '選擇捷運站'));
