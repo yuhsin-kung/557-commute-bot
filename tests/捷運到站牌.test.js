@@ -148,8 +148,8 @@ test('以車為主：第一台幾點來、上不去的機率、搭上幾點到�
   assert.match(lines[0], /^🚌 09:\d\d–09:\d\d 之間會來一台 557（09:05 到站牌之後的第一台；依前幾天同時段）$/);
   assert.match(lines[1], /約 \d+% 的時候第一台會留人，排在後面可能上不去，就搭下一台/);
   assert.match(lines[2], /^🏫 搭上這台：09:\d\d–09:\d\d 到東吳$/);
-  assert.match(lines[3], /^⏭️ 下一台 09:\d\d–\d\d:\d\d 來；錯過這台，\d\d:\d\d–\d\d:\d\d 到東吳$/);
-  assert.match(lines[4], /尖峰建議走去士林國中站牌排：同一台車在國中先上車（國中留人約 0%，捷運站約 33%）/);
+  assert.match(lines[3], /^⏭️ 下一台在這台之後約 \d+–\d+ 分來；錯過這台，\d\d:\d\d–\d\d:\d\d 到東吳$/);
+  assert.match(lines[4], /尖峰建議走去士林國中站牌排：同一台車在國中先上車（國中留人約 \d+%，捷運站約 \d+%）/);
   const off = env.call('p557Lines_', new Date('2026-11-25T11:10:00+08:00'));
   assert.match(off[1], /通常不用排/);
   assert.equal(off.length, 4, '不是尖峰：不用建議走去國中');
@@ -203,7 +203,7 @@ test('在 LINE 裡完成：傳「到校預估」→ 按鈕打開 LINE 的傳送�
   assert.match(JSON.stringify(reply.contents), /從石牌站出發/);
   assert.match(reply.altText, /幾點到東吳/);
   assert.match(reply.altText, /🚌 09:\d\d–\d\d:\d\d 之間會來一台 557/);
-  assert.match(reply.altText, /⏭️ 下一台 .+；錯過這台，.+ 到東吳/);
+  assert.match(reply.altText, /⏭️ 下一台在這台之後約 .+分來；錯過這台，.+ 到東吳/);
   assert.match(reply.altText, /09:25 到站牌/);
   const logged = env.sheets['訊息紀錄'].rows.pop();
   assert.equal(logged[2], '（傳了位置）', '紀錄裡不寫經緯度');
@@ -396,10 +396,14 @@ test('預估結果卡（11/29 團隊設計稿）：預估進站時間、排隊�
   require('./helpers').walk(card.contents, n => { if (n.type === 'text') words.push(n.text); });
   const all = words.join('\n');
   assert.match(all, /02 557 搭乘建議\n建議班次\n09:\d\d–09:\d\d\n預估進站時間\n排隊機率/);
-  assert.match(all, /排隊機率\n40%\n可能需要排隊，若沒搭上可搭下一班。/);
+  const qm = all.match(/排隊機率\n(\d+)%\n可能需要排隊，若沒搭上可搭下一班。/);
+  assert.ok(qm, '尖峰：可能需要排隊');
+  // 大字下面：第一台會留人的機率、沒搭上幾點到（11/29 團隊決定）
+  assert.match(all, new RegExp('預計抵達東吳\\n09:\\d\\d–09:\\d\\d\\n從石牌站出發\\n第一台約 ' + qm[1] + '% 會留人\\n沒搭上：09:\\d\\d–\\d\\d:\\d\\d 到東吳'));
+  assert.match(all, /下一班備選\n進站時間\n這台之後約 \d+–\d+ 分\n抵達東吳/);
   assert.match(all, /下一班備選\n進站時間/, '下一班備選不再加說明小字');
-  // 09:25 是尖峰（士林站第一台會留人約 40%）→ 建議國中，列出國中約 2%
-  assert.match(all, /03 替代上車地點\n士林國中站\n2%\n預估排隊機率\n士林站排隊機率 40%，建議改至此站上車，預計抵達時間相近。/);
+  // 09:25 是尖峰 → 建議國中，列出國中和士林站的比例
+  assert.match(all, new RegExp('03 替代上車地點\\n士林國中站\\n\\d+%\\n預估排隊機率\\n士林站排隊機率 ' + qm[1] + '%，建議改至此站上車，預計抵達時間相近。'));
   assert.doesNotMatch(all, /💡|首選班次|更推薦的上車地點/);
 });
 

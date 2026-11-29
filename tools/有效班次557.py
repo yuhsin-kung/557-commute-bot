@@ -341,7 +341,7 @@ def infer_queue(seq, seen=lambda a, b: True):
         for k, x in enumerate(group):
             x["lam"] = lam
             if k == len(group) - 1:
-                x["left"], x["how"] = 0.0, "塞滿，但下一台沒塞滿 → 隊伍載完了"
+                x["left"], x["how"] = 0.0, "塞滿，下一台沒塞滿，多上的人在誤差以內 → 當作沒留人"
                 break
             est = carry + lam * (x["h"] or 0) - (x["b"] or 0)
             x["left"], x["how"] = max(float(LEFT_MIN), est), "塞滿，下一台也塞滿 → 有人留下"
@@ -414,19 +414,20 @@ def queue_table(days):
     return out
 
 
-def skip_slots(days, start=420, end=630):
-    """每 15 分鐘（四天每分鐘一筆）：
+def skip_slots(days, start=420, end=630, step=15, half=None):
+    """每 step 分鐘一格（四天每分鐘一筆）；給 half 就改成「這個時刻前後 half 分鐘」的滑動平均（Bot 用，格子交界不會突然跳）：
     第一台會留人%：到站牌後第一台是「塞滿、下一台也塞滿」的車（資料直接看得出來，不用假設人怎麼來）
     同一台在國中留人%（只有士林站那列）：同一台車在國中就留人的比例。要比「走去國中比較好上嗎」要用這個，
       不能拿國中那列比：車先過國中、約 3 分鐘後才到士林站，同一分鐘走到兩個站牌，等的常常不是同一台（11/29 團隊指出）
     要等 1 台、2 台以上%：再假設這段時間人是平均陸續來、先到先上，排在後面的人才上不去（比較低的估計）"""
     out = []
     for stop in STOPS:
-        for s in range(start, end, 15):
+        for s in range(start, end, step):
             ks, lefts, same = [], [], []
+            minutes = range(s - half, s + half + 1) if half is not None else range(s, s + step)
             for d in days:
                 seq = d.qseq[stop]
-                for m in range(s, s + 15):
+                for m in minutes:
                     g = p.on_day(hm(m), d.day)
                     if not seq or seq[0]["at"] > g:
                         continue
@@ -438,7 +439,8 @@ def skip_slots(days, start=420, end=630):
                         same.append(bool(first.get("jhs_left")))
             if ks:
                 ks = np.array(ks)
-                out.append({"上車站": stop, "到站牌時段": f"{hm(s)}–{hm(s + 15)}", "分鐘數": len(ks),
+                out.append({"上車站": stop, "到站牌時段": f"{hm(s)}（前後 {half} 分）" if half is not None else f"{hm(s)}–{hm(s + step)}",
+                            "_m": s, "分鐘數": len(ks),
                             "第一台會留人%": round(100 * np.mean(lefts)),
                             "同一台在國中留人%": round(100 * np.mean(same)) if stop == "捷運士林站" else "",
                             "第一台就上得去%（排後面才上不去）": round(100 * np.mean(ks == 0)), "要等 1 台%": round(100 * np.mean(ks == 1)),
@@ -760,7 +762,8 @@ def write(path, rows, note=None):
     with open(path, "w", encoding="utf-8-sig", newline="") as f:
         if note:
             f.write(note + "\n")
-        w = csv.DictWriter(f, fieldnames=list(rows[0]))
+        keys = [k for k in rows[0] if not k.startswith("_")]
+        w = csv.DictWriter(f, fieldnames=keys, extrasaction="ignore")
         w.writeheader()
         w.writerows(rows)
     print(f"→ {os.path.relpath(path)}")
@@ -784,7 +787,7 @@ def main():
         write(os.path.join(p.OUT_DIR, f"557班距異常事件_{tag}.csv"), ev)
         write(os.path.join(p.OUT_DIR, f"557車程時段表_{tag}.csv"), ride_table(days), "站牌到東吳的車程，四天全部資料")
         write(os.path.join(p.OUT_DIR, f"557人數推估排隊_{tag}.csv"), queue_table(days),
-              f"塞滿的車（士林站：離開士林站 ≥{FULL} 人；國中：離開國中紅色且離開士林站 ≥{FULL} 人）：下一台也塞滿才算有人留下")
+              f"塞滿的車（士林站：離開士林站 ≥{FULL} 人；國中：離開國中紅色且離開士林站 ≥{FULL} 人）：下一台也塞滿，或下一台比平常多上超過 {NOISE} 人，才算有人留下")
         write(os.path.join(p.OUT_DIR, f"557要等幾台時段表_{tag}.csv"), skip_slots(days), "用人數推估：到站牌的人要等掉幾台（四天每分鐘）")
     if a.only != "分析":
         res = exam(days)
