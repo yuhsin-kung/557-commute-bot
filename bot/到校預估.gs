@@ -267,14 +267,15 @@ function designCard_(spec) {
     const t = spec.tip;
     body.push({ type: 'separator', margin: 'lg', color: ETA_UI.line });
     body.push({ type: 'box', layout: 'vertical', margin: 'lg', backgroundColor: ETA_UI.greenBg, cornerRadius: '12px', paddingAll: '14px', contents: [
-      etaTx_('💡 ' + t.title, 'md', ETA_UI.ink, { weight: 'bold' }),
+      // 11/29 團隊設計稿：標題磚紅小字（不放燈泡）、站名粗體、磚紅大字 %、灰色說明
+      etaTx_(t.title, 'sm', ETA_UI.green, { weight: 'bold' }),
       etaTx_(t.name, 'md', ETA_UI.ink, { weight: 'bold', margin: 'md' }),
       { type: 'box', layout: 'baseline', margin: 'sm', contents: [
-        etaTx_(t.pct, 'xl', ETA_UI.greenInk, { weight: 'bold', flex: 0 }),
-        etaTx_(t.pctLabel, 'xs', ETA_UI.greenInk, { margin: 'sm', flex: 0 }),
+        etaTx_(t.pct, 'xl', ETA_UI.green, { weight: 'bold', flex: 0 }),
+        etaTx_(t.pctLabel, 'xs', ETA_UI.green, { margin: 'sm', flex: 0 }),
       ] },
-      etaTx_(t.text, 'sm', ETA_UI.greenInk, { margin: 'sm' }),
-    ].concat(t.extra ? [etaTx_(t.extra, 'xs', ETA_UI.greenInk, { margin: 'xs' })] : []) });
+      etaTx_(t.text, 'xs', ETA_UI.muted, { margin: 'sm' }),
+    ].concat(t.extra ? [etaTx_(t.extra, 'xs', ETA_UI.muted, { margin: 'xs' })] : []) });
   }
   (spec.warns || []).forEach(w => body.push(etaTx_('⚠️ ' + w, 'sm', ETA_UI.amber, { margin: 'md' })));
   if (spec.footnote) body.push(etaTx_(spec.footnote, 'xxs', ETA_UI.muted, { margin: 'lg' }));
@@ -296,17 +297,15 @@ function designCard_(spec) {
 /** 02 557 搭乘建議那一段（p557Bus_ 的結果） */
 function etaBusSection_(b, title) {
   return {
-    title: title || '02 557 搭乘建議', badge: '建議班次', big: b.first.replace(/^約 /, ''), bigNote: '預計公車進站時間（' + b.how + '）',
-    queue: { pct: b.qm, busy: b.qm >= 10,
-      note: b.qm >= 10 ? '這個時段約 ' + Math.round(b.qm) + '% 的時候第一台會留人（用車上人數推估），排在後面可能上不去，可改搭下一班。' : '這個時段大多可以直接上車。' },
-    subTitle: '下一班備選', subNote: '若錯過目前班次，可參考下一班預估時間。', subRows: [['進站時間', b.next.replace(/^約 /, '')], ['抵達東吳', b.nextArrive.replace(/^約 /, '')]],
+    title: title || '02 557 搭乘建議', badge: '建議班次', big: b.first.replace(/^約 /, ''), bigNote: '預估進站時間', // 11/29 團隊設計稿：說明精簡（上一班推算或歷史，寫在純文字版）
+    queue: { pct: b.qm, busy: b.qm >= 10, note: b.qm >= 10 ? '可能需要排隊，若沒搭上可搭下一班。' : '大多可以直接上車。' },
+    subTitle: '下一班備選', subRows: [['進站時間', b.next.replace(/^約 /, '')], ['抵達東吳', b.nextArrive.replace(/^約 /, '')]],
   };
 }
 
 function etaTipOf_(b) {
-  return b.tip ? { title: '03 替代上車地點', name: '士林國中站', pct: Math.round(b.qj) + '%', pctLabel: '國中排隊機率',
-    text: '捷運士林站約 ' + Math.round(b.qm) + '%。尖峰建議改到士林國中站上車：同一班 557 在國中先上車，比較不用排，到校時間一樣。',
-    extra: '從捷運士林站走到士林國中站約 5 分鐘；車約早 3 分經過國中，要提早到。' } : null;
+  return b.tip ? { title: '03 替代上車地點', name: '士林國中站', pct: Math.round(b.qj) + '%', pctLabel: '預估排隊機率',
+    text: '士林站排隊機率 ' + Math.round(b.qm) + '%，建議改至此站上車，預計抵達時間相近。' } : null;
 }
 
 /** 預估到達時間：spec：{ origin, leg: { title, note, rows }, bus, alt } */
@@ -553,7 +552,7 @@ function etaFromShilin_() {
   etaLog_('已經在士林站', '', atStop, bus && { stop: '捷運士林站（基準）', early: bus.early, late: bus.late, peak: bus.peak });
   const walk = `從捷運士林站走到 557 站牌約 ${MRT_EXIT_TO_STOP_MIN} 分鐘，約 ${hm(atStop)} 到站牌`;
   if (!bus) return etaNoBusCard_(null, cpNow_(), atStop, [['再查一次', '我已經在士林站'], ['⏰ 出發時間規劃', '出發時間規劃']]);
-  return etaCard_({ origin: '從捷運士林站出發', leg: { title: '01 走到 557 站牌', note: `出站走過去約 ${MRT_EXIT_TO_STOP_MIN} 分鐘`, rows: [['抵達 557 站牌', hm(atStop)]] }, bus,
+  return etaCard_({ origin: '從捷運士林站出發', leg: { title: '01 走到 557 站牌', rows: [[`步行約 ${MRT_EXIT_TO_STOP_MIN} 分鐘`, hm(atStop)]] }, bus,
     alt: '🚇 幾點到東吳\n' + walk + '\n' + bus.lines.join('\n') });
 }
 
