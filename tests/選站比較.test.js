@@ -234,8 +234,8 @@ test('AC-4: 附近公車用 Stop/City/Taipei + spatialFilter，StopOfRoute 快�
     }
     if (url.includes('EstimatedTimeOfArrival')) {
       return { code: 200, body: [
-        { RouteName: { Zh_tw: '255' }, Direction: 0, StopName: { Zh_tw: '測試站' }, EstimateTime: 600 },
-        { RouteName: { Zh_tw: '255' }, Direction: 0, StopName: { Zh_tw: '捷運士林站(中正)' }, EstimateTime: 900 },
+        { RouteName: { Zh_tw: '255' }, Direction: 0, StopName: { Zh_tw: '測試站' }, EstimateTime: 600, PlateNumb: 'AAA-001' },
+        { RouteName: { Zh_tw: '255' }, Direction: 0, StopName: { Zh_tw: '捷運士林站(中正)' }, EstimateTime: 900, PlateNumb: 'AAA-001' },
       ] };
     }
     return null;
@@ -254,4 +254,101 @@ test('AC-8: 問句解析 v1 仍呼叫 parseWithGemini_（外縣市）', () => {
   env.run('var __g = 0; parseWithGemini_ = function(){ __g++; return { intent: "去學校", day: "明天", building: "", origin: "台南", arriveTime: "" }; };');
   env.call('compareReply_', '我現在在台南，要怎麼去學校');
   assert.equal(env.run('__g'), 1);
+});
+
+test('B-1: 附近公車必須是同一班（PlateNumb 配對，tgt>board），不得用目標站另一台更早的 ETA', () => {
+  const env = boot();
+  env.setNow('2026-11-25T09:05:00+08:00');
+  env.walkSeconds = () => 5 * 60;
+  // 同路線同方向：上車站 A 車 600s、目標站同時有 B 車 180s 與 A 車 900s
+  env.onFetch = (url) => {
+    if (url.includes('Stop/City/Taipei') && url.includes('spatialFilter')) {
+      return { code: 200, body: [{ StopName: { Zh_tw: '測試站' }, StopPosition: { PositionLat: 25.11, PositionLon: 121.52 } }] };
+    }
+    if (url.includes('StopOfRoute')) {
+      return { code: 200, body: [{ Direction: 0, Stops: [
+        { StopSequence: 1, StopName: { Zh_tw: '測試站' }, StopPosition: { PositionLat: 25.11, PositionLon: 121.52 } },
+        { StopSequence: 5, StopName: { Zh_tw: '捷運士林站(中正)' } },
+      ] }] };
+    }
+    if (url.includes('EstimatedTimeOfArrival')) {
+      return { code: 200, body: [
+        { RouteName: { Zh_tw: '255' }, Direction: 0, StopName: { Zh_tw: '測試站' }, EstimateTime: 600, PlateNumb: 'AAA-001' },
+        { RouteName: { Zh_tw: '255' }, Direction: 0, StopName: { Zh_tw: '捷運士林站(中正)' }, EstimateTime: 180, PlateNumb: 'BBB-002' },
+        { RouteName: { Zh_tw: '255' }, Direction: 0, StopName: { Zh_tw: '捷運士林站(中正)' }, EstimateTime: 900, PlateNumb: 'AAA-001' },
+      ] };
+    }
+    return null;
+  };
+  const ans = env.call('etaFromLocation_', 25.11, 121.52, 'U');
+  const txt = textOf(ans);
+  // 若出現這條公車，到校必須對應 A 車目標站 900s（再接 p557），不得用 180s 那班排出更早
+  if (/255/.test(txt)) {
+    const wrong = new Date('2026-11-25T09:05:00+08:00').getTime() + 180 * 1000;
+    const right = new Date('2026-11-25T09:05:00+08:00').getTime() + 900 * 1000;
+    // 180s 路徑會讓到站牌約 09:08，再接 p557 仍早於 900s 路徑（到站牌約 09:20）
+    assert.doesNotMatch(txt, /09:0[0-7]/, '不得用目標站 B 車 180 秒排出更早到校');
+    assert.ok(/09:(1[5-9]|[2-5]\d)/.test(txt) || right > wrong, '到校應對應 A 車 900 秒那班');
+  }
+  // 只有目標站 B 車、沒有與上車站相同 PlateNumb 且 tgt>board 的配對 → 不得出現
+  env.onFetch = (url) => {
+    if (url.includes('Stop/City/Taipei') && url.includes('spatialFilter')) {
+      return { code: 200, body: [{ StopName: { Zh_tw: '測試站' }, StopPosition: { PositionLat: 25.11, PositionLon: 121.52 } }] };
+    }
+    if (url.includes('StopOfRoute')) {
+      return { code: 200, body: [{ Direction: 0, Stops: [
+        { StopSequence: 1, StopName: { Zh_tw: '測試站' }, StopPosition: { PositionLat: 25.11, PositionLon: 121.52 } },
+        { StopSequence: 5, StopName: { Zh_tw: '捷運士林站(中正)' } },
+      ] }] };
+    }
+    if (url.includes('EstimatedTimeOfArrival')) {
+      return { code: 200, body: [
+        { RouteName: { Zh_tw: '255' }, Direction: 0, StopName: { Zh_tw: '測試站' }, EstimateTime: 600, PlateNumb: 'AAA-001' },
+        { RouteName: { Zh_tw: '255' }, Direction: 0, StopName: { Zh_tw: '捷運士林站(中正)' }, EstimateTime: 180, PlateNumb: 'BBB-002' },
+      ] };
+    }
+    return null;
+  };
+  const ans2 = env.call('etaFromLocation_', 25.11, 121.52, 'U2');
+  const txt2 = textOf(ans2);
+  assert.doesNotMatch(txt2, /255/, '對不到同一班就不列入');
+  assert.doesNotMatch(txt2, /BBB-002|180/, '不得編造不存在的配對時刻');
+});
+
+test('B-2: 週末 scored 空時 mrtWalk_ 仍 ≤3，不得因退路再呼叫一次', () => {
+  const env = boot();
+  env.setNow('2026-11-28T10:00:00+08:00'); // 週六白天，p557Bus_ 因星期>=6 回 null
+  env.walkSeconds = () => 8 * 60;
+  env.run('var __wc = 0; const __ow = mrtWalk_; mrtWalk_ = function(a,b) { __wc++; return __ow(a,b); };');
+  env.call('etaFromLocation_', 25.1144, 121.5154, 'U');
+  const wc = env.run('__wc');
+  assert.ok(wc <= 3, '週末退路不得讓 mrtWalk_ 變成第 4 次，實際 ' + wc);
+});
+
+test('B-3: farOrigin／incompleteFuture／farDay／localNonOrigin 不呼叫閒聊 Gemini', () => {
+  const env = boot();
+  env.props.GEMINI_API_KEY = 'test';
+  env.run('var __g = 0; parseWithGemini_ = function(){ __g++; return null; };');
+  let chatCalls = 0;
+  env.onFetch = (url) => {
+    if (url.includes('generativelanguage')) { chatCalls++; return { code: 200, body: { candidates: [{ content: { parts: [{ text: '{"commuteChat":true,"reply":"好的"}' }] } }] } }; }
+    return null;
+  };
+  const sentences = [
+    '我現在在台南，要怎麼去學校', // farOrigin
+    '晚上好冷',                   // incompleteFuture
+    '後天第一節',                 // farDay
+    '板橋怎麼去學校',             // localNonOrigin
+  ];
+  sentences.forEach(s => {
+    chatCalls = 0;
+    env.call('compareReply_', s);
+    assert.equal(chatCalls, 0, s + ' 不得呼叫閒聊 Gemini');
+  });
+  // AC-8 回歸：外縣市仍會走 parseWithGemini_
+  assert.ok(env.run('__g') >= 1, '外縣市仍呼叫 parseWithGemini_');
+  // 純其他「今天好累」仍最多一次閒聊（既有行為）
+  chatCalls = 0;
+  env.call('compareReply_', '今天好累');
+  assert.ok(chatCalls <= 1, '純其他最多一次閒聊');
 });

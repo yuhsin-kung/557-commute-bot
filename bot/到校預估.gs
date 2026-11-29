@@ -446,7 +446,8 @@ function etaFromLocation_(lat, lng, uid) {
     scored.sort((a, b) => a.sortKey - b.sortKey);
   }
   if (!scored.length) {
-    const leg = mrtLeg_(here);
+    // B-2：週末等 scored 空時，用已精算的 mrtCands[0].leg，不再呼叫 mrtLeg_/mrtWalk_
+    const leg = mrtCands.length ? mrtCands[0].leg : null;
     return leg ? etaResult_(ctx, leg) : textCard_('定位格式不對，請再傳一次位置。');
   }
   const best = scored[0];
@@ -736,6 +737,7 @@ function nearbyBusCandidates_(here, now) {
   } catch (e) { return []; }
   if (!Array.isArray(stops) || !stops.length) return [];
   const stopNames = stops.map(s => s.StopName && s.StopName.Zh_tw).filter(Boolean);
+  // 用 ETA 找出附近站出現的路線（避免全市）
   let routeSet = {};
   try {
     const filter = stopNames.slice(0, 8).map(n => "StopName/Zh_tw eq '" + n.replace(/'/g, '') + "'").join(' or ');
@@ -744,7 +746,7 @@ function nearbyBusCandidates_(here, now) {
       (etas || []).forEach(e => { if (e.RouteName && e.RouteName.Zh_tw) routeSet[e.RouteName.Zh_tw] = true; });
     }
   } catch (e) {}
-  const routes = Object.keys(routeSet).slice(0, 6);
+  const routes = Object.keys(routeSet).slice(0, 6); // 限制數量
   const TARGETS = ['捷運士林站(中正)', '捷運士林站', '士林國中', QIAN, CAMPUS];
   const cands = [];
   routes.forEach(route => {
@@ -752,40 +754,49 @@ function nearbyBusCandidates_(here, now) {
     try { sor = stopOfRouteCached_(route); } catch (e) { return; }
     if (!Array.isArray(sor)) return;
     sor.forEach(dir => {
-      const stopsOf = dir.Stops || [];
+      const dirStops = dir.Stops || [];
+      // 找上車站（附近）與目標站
       let board = null, target = null;
-      stopsOf.forEach(st => {
+      dirStops.forEach(st => {
         const nm = st.StopName && st.StopName.Zh_tw;
         if (!nm) return;
         if (stopNames.indexOf(nm) >= 0 && (!board || st.StopSequence < board.StopSequence)) board = st;
         if (TARGETS.indexOf(nm) >= 0 && (!target || st.StopSequence < target.StopSequence)) target = st;
       });
       if (!board || !target || board.StopSequence >= target.StopSequence) return;
+      // 走路用距離估
       const boardPos = board.StopPosition || {};
       const walkMin = Math.ceil(mrtDistanceM_(here, [boardPos.PositionLat || lat, boardPos.PositionLon || lng]) * WALK_DETOUR / WALK_M_PER_MIN);
-      let boardEta;
+      // B-1：同一路線同一方向，用 PlateNumb 配同一班；tgt > board 且走得到才列入
+      let etas;
       try {
-        const filter = "RouteName/Zh_tw eq '" + route + "' and Direction eq " + (dir.Direction || 0) + " and StopName/Zh_tw eq '" + (board.StopName.Zh_tw || '').replace(/'/g, '') + "'";
-        const et = tdx_('EstimatedTimeOfArrival/City/Taipei?$format=JSON&$filter=' + encodeURIComponent(filter));
-        boardEta = (et || []).find(x => x.EstimateTime != null);
+        const filter = "RouteName/Zh_tw eq '" + route + "' and Direction eq " + (dir.Direction || 0);
+        const et = tdx_('EstimatedTimeOfArrival/City/Taipei?$format=JSON&$filter=' + encodeURIComponent(filter) + '&$select=RouteName,Direction,StopName,EstimateTime,PlateNumb');
+        etas = et || [];
       } catch (e) { return; }
-      if (!boardEta || boardEta.EstimateTime / 60 < walkMin) return;
-      let tgtEta;
-      try {
-        const filter = "RouteName/Zh_tw eq '" + route + "' and Direction eq " + (dir.Direction || 0) + " and StopName/Zh_tw eq '" + (target.StopName.Zh_tw || '').replace(/'/g, '') + "'";
-        const et = tdx_('EstimatedTimeOfArrival/City/Taipei?$format=JSON&$filter=' + encodeURIComponent(filter));
-        tgtEta = (et || []).find(x => x.EstimateTime != null);
-      } catch (e) { return; }
-      if (!tgtEta) return;
-      const arriveAtTarget = new Date(now.getTime() + tgtEta.EstimateTime * 1000);
+      const boardNm = board.StopName.Zh_tw || '';
+      const tgtNm = target.StopName.Zh_tw || '';
+      const boardEtas = etas.filter(x => x.StopName && x.StopName.Zh_tw === boardNm && x.EstimateTime != null && x.PlateNumb);
+      const tgtEtas = etas.filter(x => x.StopName && x.StopName.Zh_tw === tgtNm && x.EstimateTime != null && x.PlateNumb);
+      let paired = null;
+      boardEtas.forEach(b => {
+        if (b.EstimateTime / 60 < walkMin) return;
+        const match = tgtEtas.find(t => t.PlateNumb === b.PlateNumb && t.EstimateTime > b.EstimateTime);
+        if (match && (!paired || match.EstimateTime < paired.tgt.EstimateTime)) paired = { board: b, tgt: match };
+      });
+      if (!paired) return; // 對不到同一班、缺 PlateNumb、或走不到：不列入，不編時刻
+      const arriveAtTarget = new Date(now.getTime() + paired.tgt.EstimateTime * 1000);
       let schoolArrive = arriveAtTarget;
-      const tName = target.StopName.Zh_tw;
+      const tName = tgtNm;
       if (tName === '捷運士林站(中正)' || tName === '捷運士林站' || tName === '士林國中') {
         const p = p557Bus_(arriveAtTarget, now) || p557Estimate_(tName.indexOf('國中') >= 0 ? '士林國中' : '捷運士林站', arriveAtTarget);
         if (p && (p.early || p.late)) schoolArrive = p.late || p.early;
         else return;
+      } else {
+        // 錢穆或東吳，有大樓才加 walk，這裡位置傳通常無大樓
+        schoolArrive = arriveAtTarget;
       }
-      cands.push({ type: 'bus', route: route, arrive: schoolArrive, sortKey: schoolArrive.getTime(), stop: board.StopName.Zh_tw });
+      cands.push({ type: 'bus', route: route, arrive: schoolArrive, sortKey: schoolArrive.getTime(), stop: boardNm });
     });
   });
   return cands;
