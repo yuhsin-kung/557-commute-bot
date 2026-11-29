@@ -50,8 +50,8 @@ function p557Quantile_(xs, q) {
 
 /** 這個時段的排隊機率：{ pct：第一台會留人 %, back：排在後面上不去 %（人平均陸續來時，比較低的估計） } */
 function p557Skip_(stop, minute) {
-  // 每 5 分鐘一個點（前後 7 分鐘的滑動平均），取最近的那一點
-  const row = (P557_SKIP[stop] || []).filter(r => Math.abs(r[0] - minute) <= 2.5)[0];
+  // 每 1 分鐘一個點（前後 7 分鐘的滑動平均），取那一分鐘
+  const row = (P557_SKIP[stop] || []).filter(r => Math.abs(r[0] - Math.floor(minute)) < 0.5)[0];
   return row ? { pct: row[1], back: row[2] } : { pct: 0, back: 0 };
 }
 
