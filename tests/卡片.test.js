@@ -90,9 +90,9 @@ test('即時比較：沒有車的時候說明原因，並給共乘的按鈕', ()
   assert.equal(card.contents.footer.contents[0].action.text, '計程車共乘');
 });
 
-test('出門建議：平日早八的 557 用監測預測倒推（尖峰算排隊）；劍南路出發會列學校專車', () => {
+test('出門建議：平日早八的 557 用監測預測倒推（上不去機率高就算到下一台）；劍南路出發會列學校專車', () => {
   const cards = sampleCards();
-  assert.match(cards.出門建議.altText, /★ 搭 557 進校園：07:30 前到士林站\n　出站走 5 分鐘到士林國中站牌，預計 07:54–08:00 到東吳（尖峰，已把排隊、等下一台算進去），走 5 分鐘到教室/);
+  assert.match(cards.出門建議.altText, /★ 搭 557 進校園：07:\d\d 前到士林站\n　出站走 5 分鐘到(捷運士林站|士林國中)站牌，預計 07:\d\d–0[78]:\d\d 到東吳(（第一台常常上不去，已算進等下一台）)?，走 5 分鐘到教室/);
   assert.doesNotMatch(cards.出門建議.altText, /搭其他車/, '其他公車沒有監測資料，不列');
   assert.equal(cards.出門建議.contents.header.contents[1].text, '明天 08:10 上課');
   assert.equal(cards.出門建議.contents.footer.contents[0].action.uri, 'https://line.me/R/nv/location/', '用我的位置算幾點出門是主要按鈕');
