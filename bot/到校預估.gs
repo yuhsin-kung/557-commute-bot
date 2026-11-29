@@ -149,6 +149,13 @@ function designCard_(spec) {
     if (sec.subNote) body.push(etaTx_(sec.subNote, 'xxs', ETA_UI.muted, { margin: 'xs' }));
     (sec.subRows || []).forEach(r => body.push(etaRow_(r[0], r[1])));
   });
+  if (spec.notice) {
+    // 提醒面板（例：目前無法預測 557 班次）：淡磚紅底、磚紅粗體標題、說明
+    body.push({ type: 'box', layout: 'vertical', margin: 'lg', backgroundColor: ETA_UI.greenBg, cornerRadius: '12px', paddingAll: '14px', contents: [
+      etaTx_(spec.notice.title, 'md', ETA_UI.green, { weight: 'bold' }),
+      etaTx_(spec.notice.text, 'sm', ETA_UI.ink, { margin: 'sm' }),
+    ] });
+  }
   if (spec.tip) {
     const t = spec.tip;
     body.push({ type: 'separator', margin: 'lg', color: ETA_UI.line });
@@ -282,7 +289,7 @@ function etaResult_(ctx, leg) {
   const again = [['再查一次', '到校預估'], ['⏰ 出發時間規劃', '出門時間']];
   if (!atStop) return choices_(`從${leg.nm}出發：這個時間查不到捷運班次（捷運營運時間外）`, again, { title: '🚇 算不出來', badge: '預估到達時間' });
   const bus = p557Bus_(atStop);
-  if (!bus) return choices_(mrtSteps_(leg, now, atStop).concat(p557Lines_(atStop)).join('\n'), again, { title: '🚇 算不出來', badge: '預估到達時間' });
+  if (!bus) return etaNoBusCard_(leg, now, atStop, again);
   etaLog_('現在出發', '', atStop, { stop: '捷運士林站（基準）', early: bus.early, late: bus.late, peak: bus.peak });
   return etaCard_({ origin: '從' + leg.nm + '出發', leg: { title: leg.st.code === 'R16' ? '01 走到 557 站牌' : '01 前往士林站', rows: mrtRows_(leg, now, atStop) }, bus,
     alt: '🚇 幾點到東吳\n' + mrtSteps_(leg, now, atStop).map(l => '・' + l).join('\n') + '\n\n' + bus.lines.join('\n') });
@@ -397,6 +404,39 @@ function etaClassFromHere_(leg, pending, now) {
   });
 }
 
+/**
+ * 這個時段沒有 557 預測（假日、07:00–18:30 以外）：捷運平日、假日都有時刻表，前面走路、搭捷運、走到站牌照算，
+ * 557 那段直接說沒有預測（11/29 團隊設計稿）。leg 是 null 代表人已經在捷運士林站
+ */
+function etaNoBusCard_(leg, depart, atStop, buttons) {
+  const hm = d => Utilities.formatDate(d, TZ, 'HH:mm');
+  const walkStop = ['步行至站牌（約 ' + MRT_EXIT_TO_STOP_MIN + ' 分鐘）', hm(atStop)];
+  let sections;
+  if (!leg || leg.atStation && leg.st.code === 'R16') {
+    sections = [{ title: '01 前往 557 站牌', rows: [['從捷運士林站出站', hm(depart)], walkStop] }];
+  } else if (leg.st.code === 'R16') {
+    sections = [{ title: '01 前往 557 站牌', rows: [['出發', hm(depart)], ['步行至站牌（約 ' + leg.walk.min + ' 分鐘）', hm(atStop)]] }];
+  } else {
+    const train = mrtTrain_(leg, depart); // 捷運到站牌.gs
+    const rows = leg.atStation ? [['人在' + leg.nm, hm(depart)]]
+      : [['步行至' + leg.nm + '（約 ' + leg.walk.min + ' 分鐘）', hm(new Date(depart.getTime() + leg.walk.min * 60000))]];
+    rows.push(['搭乘捷運抵達士林站', hm(train)]);
+    sections = [{ title: '01 前往士林站', rows: rows }, { title: '02 前往 557 站牌', rows: [walkStop] }];
+  }
+  const weekend = Number(Utilities.formatDate(atStop, TZ, 'u')) >= 6;
+  const why = (weekend ? '今天是假日，' : '') + '目前僅提供平日 07:00–18:30 的 557 班次預測，這個時段沒有預測資料，因此無法估算公車進站及抵達東吳時間。';
+  return designCard_({
+    kicker: '預估到達時間',
+    heading: '目前無法預測抵達東吳時間',
+    big: hm(atStop),
+    subs: ['預計抵達 557 站牌時間'],
+    sections: sections,
+    notice: { title: 'ⓘ 目前無法預測 557 班次', text: why },
+    buttons: buttons,
+    alt: '目前無法預測抵達東吳時間\n預計 ' + hm(atStop) + ' 抵達 557 站牌\n' + sections.map(sec => sec.rows.map(r => r[0] + ' ' + r[1]).join('\n')).join('\n') + '\n' + why,
+  });
+}
+
 /** 「到校預估 士林站」：人已經在捷運士林站，走 5 分鐘到站牌 */
 function etaFromShilin_() {
   const atStop = new Date(cpNow_().getTime() + MRT_EXIT_TO_STOP_MIN * 60000); // 共乘.gs、捷運到站牌.gs
@@ -404,17 +444,7 @@ function etaFromShilin_() {
   const bus = p557Bus_(atStop);
   etaLog_('已經在士林站', '', atStop, bus && { stop: '捷運士林站（基準）', early: bus.early, late: bus.late, peak: bus.peak });
   const walk = `從捷運士林站走到 557 站牌約 ${MRT_EXIT_TO_STOP_MIN} 分鐘，約 ${hm(atStop)} 到站牌`;
-  if (!bus) {
-    return dsCard_({ // 卡片.gs（11/28 團隊設計稿）
-      kicker: '預估到達時間', title: '🚉 幾點到東吳',
-      blocks: [
-        { stat: { label: '預計抵達 557 站牌', value: hm(atStop), note: '從捷運士林站步行約 ' + MRT_EXIT_TO_STOP_MIN + ' 分鐘' } },
-        { panel: { tone: 'warn', title: 'ⓘ 班次預測提醒', lines: ['目前尚無 557 班次預測資料，僅提供平日 07:00–18:30 的預測。'], margin: 'md' } },
-      ],
-      buttons: [['再查一次', '我已經在士林站'], ['⏰ 出發時間規劃', '出發時間規劃']],
-      alt: '🚉 幾點到東吳\n' + walk + '\n目前尚無 557 班次預測資料，僅提供平日 07:00–18:30 的預測。',
-    });
-  }
+  if (!bus) return etaNoBusCard_(null, cpNow_(), atStop, [['再查一次', '我已經在士林站'], ['⏰ 出發時間規劃', '出發時間規劃']]);
   return etaCard_({ origin: '從捷運士林站出發', leg: { title: '01 走到 557 站牌', note: `出站走過去約 ${MRT_EXIT_TO_STOP_MIN} 分鐘`, rows: [['抵達 557 站牌', hm(atStop)]] }, bus,
     alt: '🚇 幾點到東吳\n' + walk + '\n' + bus.lines.join('\n') });
 }

@@ -175,7 +175,7 @@ test('入口（11/28 團隊設計稿）：傳送我的位置、選擇捷運站�
   assert.match(card.altText, /^通勤查詢與出發規劃\n📍 預估到達時間\n現在出發，幾點能到東吳？\n傳送目前位置，Bot 將幫你估算：\n🚉 走到哪個捷運站或公車站\n🚌 建議搭乘哪班公車\n🕘 幾點到達東吳大學\n如果已經在士林站，也可以直接選擇下方按鈕。\n🛡️ 位置隱私說明\n位置僅用於計算通勤時間，不會記錄。/);
   // 左上角放上一層的標題（通勤查詢與出發規劃）
   assert.deepEqual(buttonsOf(card), [['📍 傳送我的位置', 'https://line.me/R/nv/location/'], ['🚇 選擇捷運站', '選擇捷運站'], ['🚉 我已經在士林站', '我已經在士林站'], ['⏰ 出發時間規劃', '出發時間規劃']]);
-  assert.match(sendText(env, '我已經在士林站').altText, /幾點到東吳/);
+  assert.match(sendText(env, '我已經在士林站').altText, /幾點到東吳|目前無法預測抵達東吳時間/); // 看測試跑的時間有沒有 557 預測
   assert.match(sendText(env, '出發時間規劃').altText, /出發時間規劃/);
 });
 
@@ -231,7 +231,7 @@ test('趕課：選好明天第 3 節（10:10，尖峰前後）D 棟，接著傳�
   const row = env.sheets['發車提醒'].rows.pop();
   assert.equal(env.run('Utilities.formatDate')(new Date(row[2]), 'Asia/Taipei', 'HH:mm'), depart[1], '提醒時間就是出門時間');
   // 用過就清掉：再傳一次位置是「現在出發幾點到」
-  assert.match(sendLoc(env, SHIPAI[0], SHIPAI[1]).altText, /🚇/);
+  assert.match(sendLoc(env, SHIPAI[0], SHIPAI[1]).altText, /🚇|目前無法預測抵達東吳時間/); // 晚上沒有 557 預測，但一樣是現在出發的結果
 });
 
 test('沒選課直接傳位置：現在出發幾點到（不會被當成趕課）', () => {
@@ -358,12 +358,23 @@ test('預估結果卡（11/28 團隊設計稿）：建議班次、排隊說明�
   assert.match(all, /從捷運士林站走到士林國中站約 5 分鐘。/);
 });
 
-test('我已經在士林站、沒有預測的時間：預計到站牌時間＋班次預測提醒（琥珀色面板）', () => {
+test('沒有 557 預測的時段（假日、07:00–18:30 以外）：捷運那段照算，557 說沒有預測（11/29 團隊設計稿）', () => {
+  // 我已經在士林站（週三 21:50）
   const card = require('./sample-cards').sampleCards()['我已經在士林站：沒有預測'];
-  assert.match(card.altText, /^🚉 幾點到東吳\n從捷運士林站走到 557 站牌約 5 分鐘，約 21:55 到站牌\n目前尚無 557 班次預測資料，僅提供平日 07:00–18:30 的預測。/);
+  assert.match(card.altText, /^目前無法預測抵達東吳時間\n預計 21:55 抵達 557 站牌\n從捷運士林站出站 21:50\n步行至站牌（約 5 分鐘） 21:55\n目前僅提供平日 07:00–18:30 的 557 班次預測/);
   const json = JSON.stringify(card.contents);
-  assert.match(json, /"text":"我已經在士林站"/);
+  assert.match(json, /"text":"預估到達時間"/);
   assert.match(json, /"text":"21:55","size":"xxl","color":"#A63A2B"/);
-  assert.match(json, /"backgroundColor":"#FEF3E2"/);
+  assert.match(json, /"text":"ⓘ 目前無法預測 557 班次","size":"md","color":"#A63A2B"/);
   assert.deepEqual(buttonsOf(card), [['再查一次', '我已經在士林站'], ['⏰ 出發時間規劃', '出發時間規劃']]);
+
+  // 週六 14:40 從石牌傳位置：走路、搭捷運、走到站牌都照算（捷運假日也有時刻表），557 說假日沒有預測
+  const env = loadBot(ALL);
+  env.walkSeconds = () => 6 * 60;
+  env.setNow('2026-11-28T14:40:00+08:00');
+  const r = env.call('etaFromLocation_', SHIPAI[0], SHIPAI[1], 'A');
+  assert.match(r.altText, /^目前無法預測抵達東吳時間\n預計 \d\d:\d\d 抵達 557 站牌\n步行至石牌站（約 6 分鐘） 14:46\n搭乘捷運抵達士林站 \d\d:\d\d\n步行至站牌（約 5 分鐘） \d\d:\d\d\n今天是假日，目前僅提供平日 07:00–18:30 的 557 班次預測/);
+  const words = [];
+  require('./helpers').walk(r.contents, n => { if (n.type === 'text') words.push(n.text); });
+  assert.ok(words.includes('01 前往士林站') && words.includes('02 前往 557 站牌'), words.join('、'));
 });
