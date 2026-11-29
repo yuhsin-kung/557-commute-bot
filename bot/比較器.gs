@@ -291,7 +291,7 @@ function planReply_(originName, building, classAt, isTomorrow) {
       remind = fmt_(pred.depart);
       rows.push({ label: '搭 557 進校園', value: fmt_(pred.depart) + ' 前到士林站',
         sub: '出站走 ' + MRT_EXIT_TO_STOP_MIN + ' 分鐘到' + b.stop + '站牌，預計 ' + fmt_(b.early) + (b.late ? '–' + fmt_(b.late) : '') + ' 到東吳'
-          + (b.peak ? '（第一台常常上不去，已算進等下一台）' : '') + (building ? '，走 ' + walkMin_(building, CAMPUS) + ' 分鐘到教室' : '') });
+          + (b.peak ? '（第一台常常會留人，已算進等下一台）' : '') + (building ? '，走 ' + walkMin_(building, CAMPUS) + ' 分鐘到教室' : '') });
     } else {
       rows.push({ label: '搭 557 進校園', value: '還沒有預測',
         sub: '557 預測目前只有平常日 07:00–18:30。出門前按「比較所有路線」看即時到站' });

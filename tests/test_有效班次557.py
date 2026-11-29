@@ -84,25 +84,39 @@ class ValidBusTest(unittest.TestCase):
         self.assertEqual(s[0]["異常長門檻＝2×中位數（分）"], 12.0)
         self.assertEqual(s[0]["異常長（班）"], 1)
 
-    def _seq(self, rows):
-        """rows: (到站, 到站時車上, 離站)"""
-        return [{"at": at(t), "in": a, "out": b, "b": b - a, "row": None} for t, a, b in rows]
+    def _seq(self, rows, stop="捷運士林站"):
+        """rows: (到站, 到站時車上, 離站, 離開士林站, 離站顏色)"""
+        return [{"at": at(t), "in": a, "out": o, "b": o - a, "end": e, "level": lv, "stop": stop, "row": None} for t, a, o, e, lv in rows]
 
     def test_red_but_next_bus_not_full_means_no_queue(self):
         """團隊的例子 11/25：07:31 離站 61 人（紅），下一台 07:41 只有 58 人 → 07:31 沒留下人"""
-        seq = V.infer_queue(self._seq([("07:24", 21, 59), ("07:31", 37, 61), ("07:41", 6, 58), ("07:53", 33, 64), ("07:58", 22, 44)]))
+        seq = V.infer_queue(self._seq([("07:24", 21, 59, 59, 3), ("07:31", 37, 61, 61, 3), ("07:41", 6, 58, 58, 3),
+                                       ("07:53", 33, 64, 64, 3), ("07:58", 22, 44, 44, 3)]))
         by = {x["at"].strftime("%H:%M"): x for x in seq}
-        self.assertFalse(by["07:24"]["full"], "59 人：車上還有空間，站牌的人都上了")
-        self.assertLess(by["07:31"]["left"], V.LEFT_MIN)
+        self.assertFalse(by["07:24"]["full"], "59 人：還沒塞滿")
+        self.assertTrue(by["07:31"]["full"])
+        self.assertEqual(by["07:31"]["left"], 0, "下一台沒塞滿：隊伍載完了")
+        self.assertEqual(by["07:53"]["left"], 0)
         self.assertEqual(V.skips_at(seq, at("07:30")), 0)
 
-    def test_full_chain_then_big_pickup(self):
-        """連續塞滿、最後一台一次載走很多人：中間到站的人要等一台"""
-        seq = V.infer_queue(self._seq([("09:00", 10, 30), ("09:10", 58, 64), ("09:20", 59, 64), ("09:30", 10, 59)]))
-        self.assertTrue(all(x["full"] for x in seq[1:3]))
-        self.assertGreaterEqual(seq[2]["left"], V.LEFT_MIN)
-        self.assertGreaterEqual(V.skips_at(seq, at("09:19")), 1, "09:19 到：09:20 那台塞滿，排在最後面的上不去")
-        self.assertEqual(V.skips_at(seq, at("09:01")), 0, "前一台沒塞滿、隊伍清空後最早來的人排最前面")
+    def test_consecutive_full_leaves_people(self):
+        """連續塞滿：前面幾台留人，最後一台把隊伍載完；排在最後面的人要等一台"""
+        seq = V.infer_queue(self._seq([("09:00", 10, 30, 30, 2), ("09:10", 30, 64, 64, 3), ("09:20", 40, 64, 64, 3), ("09:30", 10, 40, 40, 2)]))
+        self.assertGreater(seq[1]["left"], 0, "09:10 塞滿、下一台也塞滿 → 有人留下")
+        self.assertEqual(seq[2]["left"], 0, "09:20 塞滿，但下一台沒塞滿 → 載完了")
+        self.assertGreaterEqual(V.skips_at(seq, at("09:09")), 1, "09:09 才到，排在最後面，09:10 那台上不去")
+        self.assertEqual(V.skips_at(seq, at("09:01")), 0, "隊伍清空後最早來的人排最前面")
+
+    def test_jhs_full_means_whole_bus_full(self):
+        """國中：離開國中只顯示 50–56 人（人數常常還沒算到最後上車的人），但紅色、到士林站已經 ≥60 人 → 算塞滿
+        （第一版用國中離站 ≥60，四天沒有一台到，國中永遠 0%，錯了）"""
+        rows = [("09:25", 1, 10, 30, 1), ("09:31", 1, 56, 64, 3), ("09:37", 1, 50, 65, 3), ("09:43", 15, 53, 66, 3), ("09:49", 1, 8, 20, 1)]
+        seq = V.infer_queue(self._seq(rows, "士林國中"))
+        self.assertEqual([x["full"] for x in seq], [False, True, True, True, False])
+        self.assertTrue(all(x["left"] > 0 for x in seq[1:3]))
+        self.assertEqual(seq[3]["left"], 0)
+        x = {**seq[1], "level": 2}
+        self.assertFalse(V.is_full(x), "國中不是紅色：國中的人都上得去，是士林站才塞滿")
 
     def test_slot_rate_shrinks_to_overall(self):
         qd = np.array([(450, 8, 1.0), (455, 8, 1.0), (700, 8, 0.0), (705, 8, 0.0)])

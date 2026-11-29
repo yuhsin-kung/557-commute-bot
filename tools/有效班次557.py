@@ -91,6 +91,13 @@ class Day:
         self.vis = {v: Z.visits(xs) for v, xs in self.events.items()}
         self.segs = Z.segments(self.vis, self.buses)
         self.qseq = {s: infer_queue(count_seq(self, s), self.seen) for s in STOPS}
+        # 同一台車：在國中就留人（開到士林站一定是滿的），士林站一定也留人
+        jhs = {id(x["row"]): x for x in self.qseq["士林國中"]}
+        for x in self.qseq["捷運士林站"]:
+            j = jhs.get(id(x["row"]))
+            x["jhs_left"] = bool(j and j["left"] > 0)
+            if x["jhs_left"] and x["left"] <= 0:
+                x["left"], x["how"] = float(LEFT_MIN), "同一台在國中就留人"
 
     def skips(self, stop, go):
         return skips_at(self.qseq[stop], go)
@@ -262,27 +269,30 @@ def ride_table(days):
 # ---------- 用人數推估排隊（11/29 團隊要求：不要只看顏色、也不要固定「等一班」） ----------
 #
 # 紅色有兩種：(1) 塞滿、站牌還有人沒上；(2) 剛好把站牌的人全部載走才變紅。分辨的方法（團隊的推理）：
-#   - 車開走時還有空間（離站 < FULL 人）→ 站牌的人一定都上了，沒有人被留下
-#   - 車塞滿了 → 看下一台：下一台要載「上一台留下的人＋這段時間新來的人」。如果下一台上車的人數連新來的人都不太夠，
-#     代表上一台其實沒留下人（例：11/25 07:31 61 人，下一台 07:41 只有 58 人 → 07:31 應該不用排）
-# 做法（一段連續塞滿的車當成一組）：
-#   1. 這組前一台、後一台都沒塞滿 → 這兩台之間站牌的人全部被載走，所以「這段時間來排隊的總人數 = 這組加上後一台的上車總和」，
-#      每分鐘來幾人 λ = 上車總和 ÷ 這段時間
-#   2. 一台一台往後推：站牌人數 = 上一台留下 + λ × 班距；留下 = 站牌人數 − 實際上車 − 車上還擠得進的空間（CAP − 離站人數）
-#   3. 學生在 s 分到站牌（先到先上）：第 k 台來的時候排在他後面的有 λ × (到站 − s) 人；這台留下的人比這個多，他就上不去，等下一台
-CAP = 66            # 實測離開士林站最多 65–67 人：當作真正塞滿
-FULL = 60           # 離站 ≥ 60 人才可能有人被留下（以下車上還有空間，站牌的人都上得去）
-LEFT_MIN = 3        # 推估留下 3 人以上才算有人要等下一台（再少就是誤差）
-RATE_WINDOW = 20    # 這組後面沒有沒塞滿的車（資料斷掉）時，λ 改用前後 20 分鐘沒塞滿的車算
+#   - 車沒塞滿 → 站牌的人都上了
+#   - 車塞滿了，看下一台：下一台要載「上一台留下的人＋這段時間新來的人」。
+#       下一台沒塞滿（例：11/25 07:31 61 人，下一台 07:41 只有 58 人）→ 上一台其實沒留下人
+#       下一台也塞滿 → 上一台有留人（隊伍還在）；連續塞滿 k 台，前 k−1 台留人，最後一台把隊伍載完
+# 「塞滿」：
+#   捷運士林站：離開士林站 ≥ 60 人（實測 64–67 人就滿）
+#   士林國中：離開國中是紅色，而且這台開到士林站時 ≥ 60 人（整台真的滿了）。國中的離站人數常常還沒算到最後上車的人，
+#             顯示 50–56 人就已經擠不下（11/25 09:34–09:51 連 4 台，每台國中上 40–55 人；接著 09:58 只上 7 人＝隊伍載完）
+#             第一版用「國中離站 ≥ 60 人」，四天沒有一台到，算出國中 0%，錯了（11/29 團隊指出）
+# 留下幾人（決定誰上不去）：這組連續塞滿的車載走的人，都是這段時間陸續來的（前一台沒塞滿＝之前的隊伍已經清空，最後一台把隊伍載完），
+#   每分鐘來幾人 λ = 這組上車總和 ÷ 這組的班距總和；一台一台往後推：留下 = 上一台留下 + λ × 班距 − 這台上車，至少 LEFT_MIN 人
+#   （第一版改用「附近沒塞滿的車」的速度往回推，國中 11/25 09:31 推出留 105 人，但前一台 09:25 在國中只上 9 人，隊伍不可能那麼長，不採用）
+# 學生在 s 分到站牌（先到先上）：第 k 台來的時候排在他後面的有 λ × (到站 − s) 人；這台留下的人比這個多，他就上不去
+FULL = 60           # 離開士林站 ≥ 60 人＝塞滿
+LEFT_MIN = 3        # 留人的車至少算留 3 人
 MAX_SKIP = 4
 
 
 def count_seq(day, stop):
-    """這個站牌每台車：到站時間、到站時車上人數、離站人數、這站上車人數（人數不可信或沒有 → None）"""
+    """這個站牌每台車：到站時間、到站時車上人數、離站人數、這站上車人數、離開士林站人數、這站離站顏色（沒有 → None）"""
     seq = []
     for r in sorted((r for r in day.rows if r[stop]), key=lambda r: r[stop]):
         t = r["trip"]
-        n_in = n_out = None
+        n_in = n_out = end = level = None
         if t and not t["人數不可信"]:
             if stop == "捷運士林站":
                 c_in, c_out = t["士林站到站人數"] or t["國中人數"], t["士林站人數"]
@@ -290,16 +300,24 @@ def count_seq(day, stop):
                 c_in, c_out = t["國中到站人數"], t["國中人數"]
             n_in = int(c_in["車上人數"]) if c_in else None
             n_out = int(c_out["車上人數"]) if c_out else None
+            level = int(c_out["擁擠等級"]) if c_out else None
+            end = int(t["士林站人數"]["車上人數"]) if t["士林站人數"] else None
         b = max(0, n_out - n_in) if n_in is not None and n_out is not None else None
-        seq.append({"at": r[stop], "in": n_in, "out": n_out, "b": b, "row": r})
+        seq.append({"at": r[stop], "in": n_in, "out": n_out, "b": b, "end": end, "level": level, "stop": stop, "row": r})
     return seq
 
 
+def is_full(x):
+    if x["end"] is None or x["end"] < FULL:
+        return False
+    return x["stop"] == "捷運士林站" or x["level"] == 3
+
+
 def infer_queue(seq, seen=lambda a, b: True):
-    """每台車加上 full（塞滿）、lam（每分鐘來幾人）、left（推估留下幾人）、how（怎麼算的）"""
+    """每台車加上 full（塞滿）、lam（λ0）、left（推估留下幾人）、how"""
     for i, x in enumerate(seq):
         x["h"] = (x["at"] - seq[i - 1]["at"]).total_seconds() / 60 if i and seen(seq[i - 1]["at"], x["at"]) else None
-        x["full"] = x["out"] is not None and x["out"] >= FULL
+        x["full"] = is_full(x)
         x["left"], x["lam"], x["how"] = 0.0, None, "沒塞滿" if x["out"] is not None else "沒有人數"
     i = 0
     while i < len(seq):
@@ -310,27 +328,16 @@ def infer_queue(seq, seen=lambda a, b: True):
         while j + 1 < len(seq) and seq[j + 1]["full"] and seq[j + 1]["h"] is not None:
             j += 1
         group = seq[i:j + 1]
-        after = seq[j + 1] if j + 1 < len(seq) and seq[j + 1]["h"] is not None and seq[j + 1]["out"] is not None else None
-        ok = all(x["h"] is not None and x["b"] is not None for x in group)
-        if ok and after and after["b"] is not None:
-            lam = (sum(x["b"] for x in group) + after["b"]) / (sum(x["h"] for x in group) + after["h"])
-            how = "前後兩台沒塞滿之間：上車總和 ÷ 時間"
-        else:
-            near = [x for x in seq if not x["full"] and x["b"] is not None and x["h"]
-                    and abs((x["at"] - group[0]["at"]).total_seconds()) <= RATE_WINDOW * 60]
-            lam = sum(x["b"] for x in near) / sum(x["h"] for x in near) if near else None
-            how = f"後面資料斷掉：用前後 {RATE_WINDOW} 分鐘沒塞滿的車"
+        tot = [x for x in group if x["b"] is not None and x["h"]]
+        lam = sum(x["b"] for x in tot) / sum(x["h"] for x in tot) if tot and sum(x["h"] for x in tot) else 0.0
         carry = 0.0
-        for x in group:
-            x["lam"], x["how"] = lam, how
-            if lam is None or x["h"] is None:
-                x["left"] = 0.0
-                x["how"] = "算不出來（當作沒留人）"
-                carry = 0.0
-                continue
-            board = x["b"] if x["b"] is not None else max(0, CAP - (x["in"] or 0))
-            room = max(0, CAP - x["out"])
-            x["left"] = max(0.0, carry + lam * x["h"] - board - room)
+        for k, x in enumerate(group):
+            x["lam"] = lam
+            if k == len(group) - 1:
+                x["left"], x["how"] = 0.0, "塞滿，但下一台沒塞滿 → 隊伍載完了"
+                break
+            est = carry + lam * (x["h"] or 0) - (x["b"] or 0)
+            x["left"], x["how"] = max(float(LEFT_MIN), est), "塞滿，下一台也塞滿 → 有人留下"
             carry = x["left"]
         i = j + 1
     return seq
@@ -345,7 +352,7 @@ def skips_at(seq, s):
     while k < len(seq) and n < MAX_SKIP:
         x = seq[k]
         behind = (x["lam"] or 0) * (x["at"] - s).total_seconds() / 60
-        if x["left"] >= LEFT_MIN and behind < x["left"]:
+        if x["left"] > 0 and behind < x["left"]:
             n += 1
             k += 1
             continue
@@ -364,32 +371,40 @@ def queue_table(days):
                 r = x["row"]
                 out.append({"日期": d.day[5:], "上車站": stop, "到站": x["at"].strftime("%H:%M"),
                             "班距（分）": round(x["h"], 1) if x["h"] else "", "到站時車上": x["in"], "離站": x["out"],
-                            "這站上車": x["b"], "每分鐘來幾人": round(x["lam"], 1) if x["lam"] else "",
-                            "推估留下幾人": round(x["left"]), "有人要等下一台": "是" if x["left"] >= LEFT_MIN else "",
+                            "這站上車": x["b"], "平常每分鐘來幾人": round(x["lam"], 1) if x["lam"] else "",
+                            "離開士林站": x["end"], "推估留下幾人": round(x["left"]), "有人要等下一台": "是" if x["left"] > 0 else "",
                             "舊規則（顏色）說要排": "是" if r[Q.label(stop)] else "", "怎麼算": x["how"]})
     return out
 
 
 def skip_slots(days, start=420, end=630):
-    """每 15 分鐘：到站牌的人要等掉 0、1、2 台以上的比例（四天全部，每分鐘一筆）"""
+    """每 15 分鐘（四天每分鐘一筆）：
+    第一台會留人%：到站牌後第一台是「塞滿、下一台也塞滿」的車（資料直接看得出來，不用假設人怎麼來）
+    同一台在國中留人%（只有士林站那列）：同一台車在國中就留人的比例。要比「走去國中比較好上嗎」要用這個，
+      不能拿國中那列比：車先過國中、約 3 分鐘後才到士林站，同一分鐘走到兩個站牌，等的常常不是同一台（11/29 團隊指出）
+    要等 1 台、2 台以上%：再假設這段時間人是平均陸續來、先到先上，排在後面的人才上不去（比較低的估計）"""
     out = []
     for stop in STOPS:
         for s in range(start, end, 15):
-            ks = []
+            ks, lefts, same = [], [], []
             for d in days:
+                seq = d.qseq[stop]
                 for m in range(s, s + 15):
                     g = p.on_day(hm(m), d.day)
-                    seq = d.qseq[stop]
                     if not seq or seq[0]["at"] > g:
                         continue
                     k = skips_at(seq, g)
-                    nxt = next((x["at"] for x in seq if x["at"] >= g), None)
-                    if k is not None and nxt and d.seen(g, nxt):
+                    first = next((x for x in seq if x["at"] >= g), None)
+                    if k is not None and first and d.seen(g, first["at"]):
                         ks.append(k)
+                        lefts.append(first["left"] > 0)
+                        same.append(bool(first.get("jhs_left")))
             if ks:
                 ks = np.array(ks)
                 out.append({"上車站": stop, "到站牌時段": f"{hm(s)}–{hm(s + 15)}", "分鐘數": len(ks),
-                            "第一台就上得去%": round(100 * np.mean(ks == 0)), "要等 1 台%": round(100 * np.mean(ks == 1)),
+                            "第一台會留人%": round(100 * np.mean(lefts)),
+                            "同一台在國中留人%": round(100 * np.mean(same)) if stop == "捷運士林站" else "",
+                            "第一台就上得去%（排後面才上不去）": round(100 * np.mean(ks == 0)), "要等 1 台%": round(100 * np.mean(ks == 1)),
                             "要等 2 台以上%": round(100 * np.mean(ks >= 2)), "最多等幾台": int(ks.max())})
     return out
 
@@ -732,7 +747,7 @@ def main():
         write(os.path.join(p.OUT_DIR, f"557班距異常事件_{tag}.csv"), ev)
         write(os.path.join(p.OUT_DIR, f"557車程時段表_{tag}.csv"), ride_table(days), "站牌到東吳的車程，四天全部資料")
         write(os.path.join(p.OUT_DIR, f"557人數推估排隊_{tag}.csv"), queue_table(days),
-              f"離站 ≥{FULL} 人的車：推估站牌留下幾人（塞滿當 {CAP} 人；留下 ≥{LEFT_MIN} 人才算有人要等下一台）")
+              f"塞滿的車（士林站：離開士林站 ≥{FULL} 人；國中：離開國中紅色且離開士林站 ≥{FULL} 人）：下一台也塞滿才算有人留下")
         write(os.path.join(p.OUT_DIR, f"557要等幾台時段表_{tag}.csv"), skip_slots(days), "用人數推估：到站牌的人要等掉幾台（四天每分鐘）")
     if a.only != "分析":
         res = exam(days)

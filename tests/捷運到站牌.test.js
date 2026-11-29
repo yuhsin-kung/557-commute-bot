@@ -144,16 +144,16 @@ test('即時資料：從 557動態紀錄 找上一台過士林站的時間；沒
 
 test('以車為主：第一台幾點來、上不去的機率、搭上幾點到、下一台幾點來、錯過幾點到；士林站上不去機率高就建議國中', () => {
   const env = loadBot(ALL);
-  const lines = env.call('p557Lines_', new Date('2026-11-25T09:20:00+08:00'));
-  assert.match(lines[0], /^🚌 09:\d\d–09:\d\d 之間會來一台 557（09:20 到站牌之後的第一台；依前幾天同時段）$/);
-  assert.match(lines[1], /約 \d+% 的時候第一台上不去，上不去就搭下一台/);
+  const lines = env.call('p557Lines_', new Date('2026-11-25T09:05:00+08:00'));
+  assert.match(lines[0], /^🚌 09:\d\d–09:\d\d 之間會來一台 557（09:05 到站牌之後的第一台；依前幾天同時段）$/);
+  assert.match(lines[1], /約 \d+% 的時候第一台會留人，排在後面可能上不去，就搭下一台/);
   assert.match(lines[2], /^🏫 搭上這台：09:\d\d–09:\d\d 到東吳$/);
   assert.match(lines[3], /^⏭️ 下一台 09:\d\d–\d\d:\d\d 來；錯過這台，\d\d:\d\d–\d\d:\d\d 到東吳$/);
   assert.match(lines[4], /建議走去士林國中站牌排：同一台車/);
   const off = env.call('p557Lines_', new Date('2026-11-25T11:10:00+08:00'));
   assert.match(off[1], /通常不用排/);
   assert.equal(off.length, 4, '上不去機率低：不用建議走去國中');
-  const b = plain(env.call('p557Bus_', new Date('2026-11-25T09:20:00+08:00')));
+  const b = plain(env.call('p557Bus_', new Date('2026-11-25T09:05:00+08:00')));
   assert.ok(new Date(b.late) > new Date(b.early), '記錄用：最早（搭上）＜最晚（錯過）');
 });
 
@@ -376,7 +376,7 @@ test('出發時間規劃也可以換站：選好課、傳位置，再按別的�
   assert.match(again.altText, /走到北投站約 6 分鐘/);
 });
 
-test('預估結果卡（11/28 團隊設計稿）：建議班次、排隊說明精簡、下一班備選有用途說明、替代上車地點', () => {
+test('預估結果卡（11/28 團隊設計稿）：建議班次、排隊說明精簡、下一班備選有用途說明；兩站差不多就不建議換站', () => {
   const card = require('./sample-cards').sampleCards().預估到達時間尖峰;
   const words = [];
   require('./helpers').walk(card.contents, n => { if (n.type === 'text') words.push(n.text); });
@@ -384,11 +384,11 @@ test('預估結果卡（11/28 團隊設計稿）：建議班次、排隊說明�
   assert.match(all, /02 557 搭乘建議\n建議班次/);
   assert.doesNotMatch(all, /首選班次|更推薦的上車地點/);
   assert.match(all, /預計公車進站時間（(依前幾天同時段|上一台 \d\d:\d\d 過站，用班距往後推)）/);
-  assert.match(all, /這個時段約 \d+% 的時候第一台上不去（用車上人數推估），上不去就搭下一班。|這個時段大多可以直接上車。/);
+  assert.match(all, /這個時段約 \d+% 的時候第一台會留人（用車上人數推估），排在後面可能上不去，可改搭下一班。|這個時段大多可以直接上車。/);
   assert.doesNotMatch(all.match(/這個時段[^\n]*/)[0], /到東吳|\d\d:\d\d/, '排隊說明不重複抵達時間');
   assert.match(all, /下一班備選\n若錯過目前班次，可參考下一班預估時間。/);
-  assert.match(all, /💡 03 替代上車地點\n士林國中站/);
-  assert.match(all, /從捷運士林站走到士林國中站約 5 分鐘。/);
+  // 09:25 到站牌：士林站、國中第一台會留人都約 11%，不用建議換站（士林站高 15% 以上才建議，見上面 09:05 的例子）
+  assert.doesNotMatch(all, /替代上車地點/);
 });
 
 test('沒有 557 預測的時段（假日、07:00–18:30 以外）：捷運那段照算，557 說沒有預測（11/29 團隊設計稿）', () => {
