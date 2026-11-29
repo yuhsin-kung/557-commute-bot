@@ -320,7 +320,7 @@ function etaTipOf_(b) {
 }
 
 /** 預估到達時間：spec：{ origin, leg: { title, note, rows }, bus, alt, simple }
- *  simple（11/29 設計稿，預估到達時間都用這個）：大字下面只有出發地、下一班只列到東吳、不放替代上車地點 */
+ *  simple（11/29 設計稿，預估到達時間都用這個）：大字下面只有出發地、下一班只列到東吳；尖峰的替代上車地點（國中）照樣放 */
 function etaCard_(spec) {
   const b = spec.bus;
   return designCard_({
@@ -328,7 +328,7 @@ function etaCard_(spec) {
     // 大字是搭上第一台；第一台會留人 ≥10% 時，下面加一句沒搭上幾點到（11/29 團隊決定）
     subs: [spec.origin].concat(!spec.simple && b.qm >= 10 ? ['第一台約 ' + Math.round(b.qm) + '% 會留人', '沒搭上：' + b.nextArrive.replace(/^約 /, '') + ' 到東吳'] : []),
     sections: [{ title: spec.leg.title, note: spec.leg.note, rows: spec.leg.rows }, etaBusSection_(b, null, spec.simple)],
-    tip: spec.simple ? null : etaTipOf_(b),
+    tip: etaTipOf_(b), // 尖峰一律建議走去國中（團隊 11/29），精簡版也要有
     buttons: [['再查一次', '到校預估'], ['⏰ 出發時間規劃', '出門時間']],
     alt: spec.alt,
   });
