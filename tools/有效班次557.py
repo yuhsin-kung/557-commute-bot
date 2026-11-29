@@ -249,18 +249,20 @@ def anomaly_analysis(days, stop="捷運士林站"):
     return [{k: v for k, v in s.items() if not k.startswith("_")} for s in stats], ev, lines, stats
 
 
-def ride_table(days):
-    """兩個站牌到東吳的車程：每 30 分鐘的中位數、P20、P80"""
+def ride_table(days, step=30):
+    """兩個站牌到東吳的車程：每 step 分鐘一格的中位數、P20、P80（四天全部）。
+    11/29 試過 15、20 分一格（四天輪流考試）：都沒有比 30 分準。15 分每格只剩 3–4 班，範圍說中從 60% 掉到 53%；
+    20 分的邊界（07:40、08:00、08:20）剛好切過塞車開始的時間，尖峰最差（捷運站差 2.88 分、國中 3.91 分）。所以用 30 分。
+    模型抽樣用前後 15 分（RIDE_WINDOW），不受這張表影響"""
     out = []
     for stop in STOPS:
-        r = [(L.tod(x[stop]), (x["東吳"] - x[stop]).total_seconds() / 60) for d in days for x in d.rows if x[stop]]
-        r = np.array(r)
-        for s in range(420, 1140, 30):
-            m = (r[:, 0] >= s) & (r[:, 0] < s + 30)
-            if m.sum() < 3:
+        r = np.array([(L.tod(x[stop]), (x["東吳"] - x[stop]).total_seconds() / 60) for d in days for x in d.rows if x[stop]])
+        for s in range(420, 1140, step):
+            m = (r[:, 0] >= s) & (r[:, 0] < s + step)
+            if m.sum() < 2:
                 continue
             q20, q50, q80 = np.percentile(r[m, 1], [20, 50, 80])
-            out.append({"上車站": stop, "到站牌時段": f"{hm(s)}–{hm(s + 30)}", "班數": int(m.sum()),
+            out.append({"上車站": stop, "到站牌時段": f"{hm(s)}–{hm(s + step)}", "班數": int(m.sum()),
                         "車程中位數（分）": round(q50, 1), "P20（分）": round(q20, 1), "P80（分）": round(q80, 1),
                         "最長（分）": round(r[m, 1].max(), 1)})
     return out
@@ -278,12 +280,17 @@ def ride_table(days):
 #   士林國中：離開國中是紅色，而且這台開到士林站時 ≥ 60 人（整台真的滿了）。國中的離站人數常常還沒算到最後上車的人，
 #             顯示 50–56 人就已經擠不下（11/25 09:34–09:51 連 4 台，每台國中上 40–55 人；接著 09:58 只上 7 人＝隊伍載完）
 #             第一版用「國中離站 ≥ 60 人」，四天沒有一台到，算出國中 0%，錯了（11/29 團隊指出）
+# 11/29 更正（團隊指出「下一台沒塞滿＝沒留人」太篤定）：下一台沒塞滿，只能證明留下的人＋新來的人下一台載得完。
+#   改成：下一台上車人數 − 平常每分鐘來幾人 × 班距 ＝ 可能留下的人；超過誤差（NOISE）才算留人
 # 留下幾人（決定誰上不去）：這組連續塞滿的車載走的人，都是這段時間陸續來的（前一台沒塞滿＝之前的隊伍已經清空，最後一台把隊伍載完），
 #   每分鐘來幾人 λ = 這組上車總和 ÷ 這組的班距總和；一台一台往後推：留下 = 上一台留下 + λ × 班距 − 這台上車，至少 LEFT_MIN 人
 #   （第一版改用「附近沒塞滿的車」的速度往回推，國中 11/25 09:31 推出留 105 人，但前一台 09:25 在國中只上 9 人，隊伍不可能那麼長，不採用）
 # 學生在 s 分到站牌（先到先上）：第 k 台來的時候排在他後面的有 λ × (到站 − s) 人；這台留下的人比這個多，他就上不去
 FULL = 60           # 離開士林站 ≥ 60 人＝塞滿
 LEFT_MIN = 3        # 留人的車至少算留 3 人
+NOISE = 20          # 塞滿、下一台沒塞滿：下一台比「平常速度 × 班距」多上超過這麼多人，才算這台有留人。
+                    # 20 人＝確定沒留人時，這個猜法早上 07:00–10:30 誤差的 P90（四天 92 台，calm_noise）。
+                    # 用 P80（約 10 人）的話，11/25 07:31、11/26 07:34、08:08、09:00 也會算留人，但都在誤差範圍內，不採用
 MAX_SKIP = 4
 
 
@@ -339,8 +346,37 @@ def infer_queue(seq, seen=lambda a, b: True):
             est = carry + lam * (x["h"] or 0) - (x["b"] or 0)
             x["left"], x["how"] = max(float(LEFT_MIN), est), "塞滿，下一台也塞滿 → 有人留下"
             carry = x["left"]
+        last = group[-1]
+        nx = seq[j + 1] if j + 1 < len(seq) else None
+        lam_b = calm_rate(seq, i)
+        if nx is not None and nx["h"] is not None and nx["b"] is not None and lam_b is not None:
+            last["resid"] = nx["b"] - lam_b * nx["h"]
+            if last["resid"] > NOISE:
+                last["left"], last["lam"] = last["resid"], lam_b
+                last["how"] = f"塞滿，下一台沒塞滿，但下一台比平常多上 {last['resid']:.0f} 人（超過誤差 {NOISE:g} 人）→ 有人留下"
         i = j + 1
     return seq
+
+
+def calm_rate(seq, i, win=30):
+    """第 i 台以前 win 分鐘內、自己和前一台都沒塞滿的車（站牌沒有留下的人）：上車總和 ÷ 班距總和＝平常每分鐘來幾人"""
+    rs = [(y["b"], y["h"]) for k, y in enumerate(seq[:i]) if k and y["h"] and y["b"] is not None and not y["full"]
+          and not seq[k - 1]["full"] and 0 < (seq[i]["at"] - y["at"]).total_seconds() <= win * 60]
+    return sum(b for b, _ in rs) / sum(h for _, h in rs) if rs and sum(h for _, h in rs) else None
+
+
+def calm_noise(days, start=420, end=630):
+    """「平常速度 × 班距」猜上車人數的誤差：只看自己和前一台都沒塞滿的車（確定沒有留下的人，上車的全是新來的）"""
+    res = []
+    for d in days:
+        for stop in STOPS:
+            seq = d.qseq[stop]
+            for i, x in enumerate(seq):
+                if i and not x["full"] and not seq[i - 1]["full"] and x["b"] is not None and x["h"] and start <= L.tod(x["at"]) < end:
+                    lam = calm_rate(seq, i)
+                    if lam is not None:
+                        res.append(x["b"] - lam * x["h"])
+    return np.array(res)
 
 
 def skips_at(seq, s):
@@ -372,7 +408,8 @@ def queue_table(days):
                 out.append({"日期": d.day[5:], "上車站": stop, "到站": x["at"].strftime("%H:%M"),
                             "班距（分）": round(x["h"], 1) if x["h"] else "", "到站時車上": x["in"], "離站": x["out"],
                             "這站上車": x["b"], "平常每分鐘來幾人": round(x["lam"], 1) if x["lam"] else "",
-                            "離開士林站": x["end"], "推估留下幾人": round(x["left"]), "有人要等下一台": "是" if x["left"] > 0 else "",
+                            "離開士林站": x["end"], "下一台比平常多上幾人": round(x["resid"]) if x.get("resid") is not None else "",
+                            "推估留下幾人": round(x["left"]), "有人要等下一台": "是" if x["left"] > 0 else "",
                             "舊規則（顏色）說要排": "是" if r[Q.label(stop)] else "", "怎麼算": x["how"]})
     return out
 

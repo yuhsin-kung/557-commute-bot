@@ -107,6 +107,17 @@ class ValidBusTest(unittest.TestCase):
         self.assertGreaterEqual(V.skips_at(seq, at("09:09")), 1, "09:09 才到，排在最後面，09:10 那台上不去")
         self.assertEqual(V.skips_at(seq, at("09:01")), 0, "隊伍清空後最早來的人排最前面")
 
+    def test_next_not_full_but_took_many_more_than_usual(self):
+        """下一台沒塞滿不代表沒留人（團隊 11/29）：下一台 3 分鐘後到、卻比平常（每分鐘 3 人）多上 30 幾人 → 上一台有留人；
+        多出來的在誤差（NOISE）以內就不算"""
+        base = [("09:00", 10, 20, 20, 1), ("09:10", 20, 50, 50, 2), ("09:20", 30, 62, 62, 3)]
+        seq = V.infer_queue(self._seq(base + [("09:23", 5, 48, 48, 2)]))
+        self.assertAlmostEqual(seq[2]["resid"], 43 - 3 * 3, places=5)
+        self.assertGreater(seq[2]["left"], V.NOISE)
+        self.assertGreaterEqual(V.skips_at(seq, at("09:19")), 1)
+        seq = V.infer_queue(self._seq(base + [("09:23", 5, 25, 25, 1)]))
+        self.assertEqual(seq[2]["left"], 0, "只比平常多 11 人，在誤差以內")
+
     def test_jhs_full_means_whole_bus_full(self):
         """國中：離開國中只顯示 50–56 人（人數常常還沒算到最後上車的人），但紅色、到士林站已經 ≥60 人 → 算塞滿
         （第一版用國中離站 ≥60，四天沒有一台到，國中永遠 0%，錯了）"""
