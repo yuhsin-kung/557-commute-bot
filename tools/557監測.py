@@ -155,11 +155,14 @@ def log(msg):
 
 
 def keep_awake(on):
-    """執行期間不讓 Windows 睡眠。"""
+    """執行期間不讓 Windows 睡眠。
+    只要求「系統不睡」(0x1) 擋不住 Modern Standby 的筆電：螢幕閒置關掉就直接進待機、斷網
+    （2026/11/30 18:56 Idle Timeout 進待機，19:03 起完全沒抓到，結尾 30 分鐘全丟）。
+    所以連螢幕也要求保持亮著 (0x2)。蓋上螢幕或按電源鍵還是會睡，要插電、別蓋。"""
     if os.name != "nt":
         return
     import ctypes
-    ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | (0x00000001 if on else 0))
+    ctypes.windll.kernel32.SetThreadExecutionState(0x80000000 | (0x00000001 | 0x00000002 if on else 0))
 
 
 def fetch():
