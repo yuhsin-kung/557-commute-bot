@@ -291,6 +291,10 @@ LEFT_MIN = 3        # 留人的車至少算留 3 人
 NOISE = 20          # 塞滿、下一台沒塞滿：下一台比「平常速度 × 班距」多上超過這麼多人，才算這台有留人。
                     # 20 人＝確定沒留人時，這個猜法早上 07:00–10:30 誤差的 P90（四天 92 台，calm_noise）。
                     # 用 P80（約 10 人）的話，11/25 07:31、11/26 07:34、08:08、09:00 也會算留人，但都在誤差範圍內，不採用
+STUCK_DWELL = 60    # 人數卡住：尖峰（07:00–10:30）在士林站停了 ≥60 秒，到站、離站人數卻一模一樣 → 當作「不知道」
+                    # 例：11/30 09:34 EAL-0889 國中、士林站、福林都是 53 人，在士林站停 2 分鐘，算出 0 人上車（前後每台上 20–50 人）。
+                    # 不知道的車：前一台、後一台都塞滿 → 當作塞滿（夾在一串塞滿中間）；否則當作沒塞滿。
+                    # 不能當「沒塞滿」直接用：會把一串塞滿切斷（11/30 09:15–10:00 第一台擠不上 20% ↔ 當塞滿 56%）
 MAX_SKIP = 4
 
 
@@ -309,9 +313,24 @@ def count_seq(day, stop):
             n_out = int(c_out["車上人數"]) if c_out else None
             level = int(c_out["擁擠等級"]) if c_out else None
             end = int(t["士林站人數"]["車上人數"]) if t["士林站人數"] else None
+        stuck = is_stuck(t)
+        if stuck:
+            n_out = end = None
+            level = level if stop == "士林國中" else None
         b = max(0, n_out - n_in) if n_in is not None and n_out is not None else None
-        seq.append({"at": r[stop], "in": n_in, "out": n_out, "b": b, "end": end, "level": level, "stop": stop, "row": r})
+        seq.append({"at": r[stop], "in": n_in, "out": n_out, "b": b, "end": end, "level": level, "stop": stop, "row": r,
+                    "stuck": stuck})
     return seq
+
+
+def is_stuck(t):
+    """這一趟士林站的人數卡住了嗎（見 STUCK_DWELL）：尖峰、在士林站停 ≥60 秒、到站人數＝離站人數"""
+    if not t or t["人數不可信"] or not t.get("士林站到站人數") or not t.get("士林站人數"):
+        return False
+    a, d = t.get("到站", {}).get(mon.MRT), t.get("離站", {}).get(mon.MRT)
+    if not a or not d or (d - a).total_seconds() < STUCK_DWELL or not QUEUE_HOURS[0] <= L.tod(a) < QUEUE_HOURS[1]:
+        return False
+    return int(t["士林站到站人數"]["車上人數"]) == int(t["士林站人數"]["車上人數"])
 
 
 def is_full(x):
@@ -326,6 +345,11 @@ def infer_queue(seq, seen=lambda a, b: True):
         x["h"] = (x["at"] - seq[i - 1]["at"]).total_seconds() / 60 if i and seen(seq[i - 1]["at"], x["at"]) else None
         x["full"] = is_full(x)
         x["left"], x["lam"], x["how"] = 0.0, None, "沒塞滿" if x["out"] is not None else "沒有人數"
+    for i, x in enumerate(seq):
+        if x.get("stuck"):
+            prev, nxt = seq[i - 1] if i else None, seq[i + 1] if i + 1 < len(seq) else None
+            x["full"] = bool(prev and nxt and prev["full"] and nxt["full"] and x["h"] is not None and nxt["h"] is not None)
+            x["how"] = "人數卡住，前後都塞滿 → 當作塞滿" if x["full"] else "人數卡住 → 不知道，當作沒塞滿"
     i = 0
     while i < len(seq):
         if not seq[i]["full"]:
@@ -343,7 +367,8 @@ def infer_queue(seq, seen=lambda a, b: True):
             if k == len(group) - 1:
                 x["left"], x["how"] = 0.0, "塞滿，下一台沒塞滿，多上的人在誤差以內 → 當作沒留人"
                 break
-            est = carry + lam * (x["h"] or 0) - (x["b"] or 0)
+            # 人數卡住的車不知道上了幾人：塞滿＝新來的都載走了，只留下原本就排著的
+            est = carry if x.get("stuck") else carry + lam * (x["h"] or 0) - (x["b"] or 0)
             x["left"], x["how"] = max(float(LEFT_MIN), est), "塞滿，下一台也塞滿 → 有人留下"
             carry = x["left"]
         last = group[-1]
@@ -355,6 +380,9 @@ def infer_queue(seq, seen=lambda a, b: True):
                 last["left"], last["lam"] = last["resid"], lam_b
                 last["how"] = f"塞滿，下一台沒塞滿，但下一台比平常多上 {last['resid']:.0f} 人（超過誤差 {NOISE:g} 人）→ 有人留下"
         i = j + 1
+    for x in seq:
+        if x.get("stuck") and x["full"]:
+            x["how"] = "人數卡住，前後都塞滿 → 當作塞滿；" + x["how"]
     return seq
 
 
@@ -785,10 +813,10 @@ def main():
         print("\n".join(lines))
         write(os.path.join(p.OUT_DIR, f"557班距異常門檻_{tag}.csv"), stats, "捷運士林站（往東吳）各時段班距；異常長＝超過該時段中位數 2 倍（中間等於少一班）")
         write(os.path.join(p.OUT_DIR, f"557班距異常事件_{tag}.csv"), ev)
-        write(os.path.join(p.OUT_DIR, f"557車程時段表_{tag}.csv"), ride_table(days), "站牌到東吳的車程，四天全部資料")
+        write(os.path.join(p.OUT_DIR, f"557車程時段表_{tag}.csv"), ride_table(days), f"站牌到東吳的車程，{len(days)} 天全部資料")
         write(os.path.join(p.OUT_DIR, f"557人數推估排隊_{tag}.csv"), queue_table(days),
               f"塞滿的車（士林站：離開士林站 ≥{FULL} 人；國中：離開國中紅色且離開士林站 ≥{FULL} 人）：下一台也塞滿，或下一台比平常多上超過 {NOISE} 人，才算有人留下")
-        write(os.path.join(p.OUT_DIR, f"557要等幾台時段表_{tag}.csv"), skip_slots(days), "用人數推估：到站牌的人要等掉幾台（四天每分鐘）")
+        write(os.path.join(p.OUT_DIR, f"557要等幾台時段表_{tag}.csv"), skip_slots(days), f"用人數推估：到站牌的人要等掉幾台（{len(days)} 天每分鐘）")
     if a.only != "分析":
         res = exam(days)
         rows = summarize(res)

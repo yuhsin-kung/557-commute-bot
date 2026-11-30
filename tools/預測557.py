@@ -51,8 +51,42 @@ def load_day(day, data_dir=DATA_DIR):
         raise SystemExit(f"找不到 {raw}，那天有跑監測嗎？")
     events = mon.load_csv(raw, mon.event_key)
     crowds = mon.fresh(mon.load_csv(crowd, mon.crowd_key))
-    out = Day(buses(mon.build_trips(events, crowds)))
-    out.gaps = load_gaps(day, data_dir)
+    lost = []
+    trips = mon.build_trips(events, crowds, lost)
+    out = Day(buses(trips))
+    out.gaps = load_gaps(day, data_dir) + ghost_gaps(lost, trips)
+    return out
+
+
+GHOST_FROM = timedelta(minutes=2)    # 同一站開到士林站的樣本不夠（< GHOST_MIN）時才用：最快、最慢幾分鐘
+GHOST_TO = timedelta(minutes=15)
+GHOST_MIN = 5
+
+
+def _left(t, sid):
+    return t["離站"].get(sid) or t["到站"].get(sid)
+
+
+def ghost_gaps(lost, trips=()):
+    """發車後 GPS 就消失、沒有士林站紀錄的車（11/30 EAA-062 13:50、15:40 從天文館發車後就沒了；
+    11/25 EAL-0889 09:53 離開國中後就沒了）：不知道它有沒有跑、幾點到。
+    它可能到士林站的那段時間 ＝ 最後一筆 ＋ 當天其他車從同一站開到士林站花的時間（最快 P5 ～ 最慢 P95）。
+    跨過這段的班距跟監測斷線一樣當「不知道」，不拿來算班距和排隊，
+    不然前後兩台的班距會被算長（13:52→14:07 算成 15 分，若它有跑其實是約 5＋10 分）。
+    最後一筆已經在士林國中的，從那一刻就算（國中的班距也跨過它）"""
+    out = []
+    for t in lost:
+        if not str(t.get("沒列原因", "")).startswith("之後沒有士林站"):
+            continue
+        last, where = t["最後紀錄"]
+        sid = max(list(t["到站"].items()) + list(t["離站"].items()), key=lambda x: x[1])[0] if t.get("到站") or t.get("離站") else None
+        took = sorted((x["時間"][mon.MRT] - _left(x, sid)).total_seconds() for x in trips
+                      if sid and x.get("時間", {}).get(mon.MRT) and _left(x, sid) and x["時間"][mon.MRT] > _left(x, sid))
+        if len(took) >= GHOST_MIN:
+            lo, hi = timedelta(seconds=took[int(0.05 * (len(took) - 1))]), timedelta(seconds=took[int(round(0.95 * (len(took) - 1)))])
+        else:
+            lo, hi = GHOST_FROM, GHOST_TO
+        out.append((last if where == mon.STOP_NAMES[mon.JHS] else last + lo, last + hi))
     return out
 
 

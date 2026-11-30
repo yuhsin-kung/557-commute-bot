@@ -118,6 +118,35 @@ class ValidBusTest(unittest.TestCase):
         seq = V.infer_queue(self._seq(base + [("09:23", 5, 25, 25, 1)]))
         self.assertEqual(seq[2]["left"], 0, "只比平常多 11 人，在誤差以內")
 
+    def test_stuck_counter_between_full_buses_counts_as_full(self):
+        """11/30 09:34：人數卡在 53（停 2 分鐘 0 人上車）。夾在塞滿中間 → 當塞滿，不能把一串塞滿切斷"""
+        rows = [("09:17", 37, 63, 63, 3), ("09:24", 44, 64, 64, 3), ("09:34", 53, 53, 53, 3), ("09:40", 57, 65, 65, 3), ("09:50", 10, 30, 30, 2)]
+        seq = self._seq(rows)
+        seq[2].update(out=None, end=None, b=None, level=None, stuck=True)
+        seq = V.infer_queue(seq)
+        self.assertTrue(seq[2]["full"])
+        self.assertIn("人數卡住", seq[2]["how"])
+        self.assertGreater(seq[1]["left"], 0, "09:24 下一台（卡住那台）算塞滿 → 09:24 有留人")
+        self.assertGreaterEqual(seq[2]["left"], V.LEFT_MIN)
+        # 前後不是都塞滿 → 不知道，當作沒塞滿
+        seq = self._seq(rows[:2] + rows[2:3] + rows[4:])
+        seq[2].update(out=None, end=None, b=None, level=None, stuck=True)
+        seq = V.infer_queue(seq)
+        self.assertFalse(seq[2]["full"])
+        self.assertEqual(seq[1]["left"], 0)
+
+    def test_is_stuck_needs_peak_long_stop_and_same_count(self):
+        def trip(arr, dep, n_in, n_out):
+            d = datetime(2026, 11, 30)
+            return {"人數不可信": False, "到站": {V.mon.MRT: d.replace(hour=arr[0], minute=arr[1])},
+                    "離站": {V.mon.MRT: d.replace(hour=dep[0], minute=dep[1])},
+                    "士林站到站人數": {"車上人數": str(n_in)}, "士林站人數": {"車上人數": str(n_out)}}
+        self.assertTrue(V.is_stuck(trip((9, 34), (9, 36), 53, 53)))
+        self.assertFalse(V.is_stuck(trip((9, 34), (9, 36), 53, 60)), "人數有變")
+        self.assertFalse(V.is_stuck(trip((9, 34), (9, 34), 53, 53)), "停不到 1 分鐘：可能真的沒人上")
+        self.assertFalse(V.is_stuck(trip((14, 0), (14, 2), 20, 20)), "離峰沒人上很正常")
+        self.assertFalse(V.is_stuck(None))
+
     def test_jhs_full_means_whole_bus_full(self):
         """國中：離開國中只顯示 50–56 人（人數常常還沒算到最後上車的人），但紅色、到士林站已經 ≥60 人 → 算塞滿
         （第一版用國中離站 ≥60，四天沒有一台到，國中永遠 0%，錯了）"""

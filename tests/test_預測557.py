@@ -102,6 +102,19 @@ class EvaluateTest(unittest.TestCase):
         # 訓練也一樣：斷掉那段不拿來算等車
         self.assertEqual(p.wait_samples(target, "士林站", at("17:50", "2026-11-26"), 5, timedelta(minutes=2)), [])
 
+    def test_ghost_trip_marks_headway_unknown(self):
+        """11/30 EAA-062 13:50 從天文館發車後 GPS 就消失：跨過它可能到士林站那段（13:52–14:05）的班距當不知道"""
+        d = "2026-11-30"
+        lost = [{"沒列原因": "之後沒有士林站或更後面的紀錄（GPS 斷線、或還在路上）", "最後紀錄": (at("13:50", d), "天文科學館")},
+                {"沒列原因": "之後沒有士林站或更後面的紀錄（GPS 斷線、或還在路上）", "最後紀錄": (at("09:53", d), "士林國中")},
+                {"沒列原因": "這台車第一次出現時已經開過士林站（監測剛開始、或 GPS 剛開）", "最後紀錄": (at("07:03", d), "東吳大學")}]
+        day = p.Day([])
+        day.gaps = p.ghost_gaps(lost)
+        self.assertEqual(day.gaps, [(at("13:52", d), at("14:05", d)), (at("09:53", d), at("10:08", d))], "已經開過士林站的不算")
+        self.assertFalse(p.seen(day, at("13:52", d) + timedelta(seconds=30), at("14:07", d)), "13:52→14:07 跨過它")
+        self.assertTrue(p.seen(day, at("13:39", d), at("13:52", d)), "它不可能 13:52 以前就到士林站")
+        self.assertTrue(p.seen(day, at("14:07", d), at("14:16", d)))
+
     def test_load_gaps_from_fetch_times(self):
         with tempfile.TemporaryDirectory() as d:
             with open(os.path.join(d, "557_raw_2026-11-26.csv"), "w", encoding="utf-8-sig") as f:
