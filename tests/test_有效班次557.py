@@ -158,6 +158,14 @@ class ValidBusTest(unittest.TestCase):
         x = {**seq[1], "level": 2}
         self.assertFalse(V.is_full(x), "國中不是紅色：國中的人都上得去，是士林站才塞滿")
 
+    def test_jhs_red_means_left(self):
+        """12/2 團隊：國中的人不喜歡太擠，離開國中紅色就算有人留下（不用整台到士林站 ≥60、也不看下一台）"""
+        rows = [("09:25", 1, 10, 30, 1), ("09:31", 2, 48, 55, 3), ("09:43", 15, 53, 66, 3), ("09:49", 1, 8, 20, 1)]
+        seq = V.jhs_red_left(V.infer_queue(self._seq(rows, "士林國中")))
+        self.assertEqual([x["left"] > 0 for x in seq], [False, True, True, False])
+        self.assertEqual(seq[1]["left"], V.LEFT_MIN, "留幾人看不出來：至少 LEFT_MIN")
+        self.assertIn("紅色", seq[2]["how"])
+
     def test_slot_rate_shrinks_to_overall(self):
         qd = np.array([(450, 8, 1.0), (455, 8, 1.0), (700, 8, 0.0), (705, 8, 0.0)])
         r = V.slot_rate(qd, 452)

@@ -98,6 +98,8 @@ class Day:
             x["jhs_left"] = bool(j and j["left"] > 0)
             if x["jhs_left"] and x["left"] <= 0:
                 x["left"], x["how"] = float(LEFT_MIN), "同一台在國中就留人"
+        # 上面「同一台在國中就留人」用嚴格的國中規則（整台真的滿了）；國中自己的排隊再改成紅色就算（12/2 團隊）
+        jhs_red_left(self.qseq["士林國中"])
 
     def skips(self, stop, go):
         return skips_at(self.qseq[stop], go)
@@ -280,6 +282,7 @@ def ride_table(days, step=30):
 #   士林國中：離開國中是紅色，而且這台開到士林站時 ≥ 60 人（整台真的滿了）。國中的離站人數常常還沒算到最後上車的人，
 #             顯示 50–56 人就已經擠不下（11/25 09:34–09:51 連 4 台，每台國中上 40–55 人；接著 09:58 只上 7 人＝隊伍載完）
 #             第一版用「國中離站 ≥ 60 人」，四天沒有一台到，算出國中 0%，錯了（11/29 團隊指出）
+#             12/2 團隊：國中的人不喜歡太擠，離開國中是紅色就算有人留下（jhs_red_left），不用等整台滿、也不看下一台
 # 11/29 更正（團隊指出「下一台沒塞滿＝沒留人」太篤定）：下一台沒塞滿，只能證明留下的人＋新來的人下一台載得完。
 #   改成：下一台上車人數 − 平常每分鐘來幾人 × 班距 ＝ 可能留下的人；超過誤差（NOISE）才算留人
 # 留下幾人（決定誰上不去）：這組連續塞滿的車載走的人，都是這段時間陸續來的（前一台沒塞滿＝之前的隊伍已經清空，最後一台把隊伍載完），
@@ -383,6 +386,16 @@ def infer_queue(seq, seen=lambda a, b: True):
     for x in seq:
         if x.get("stuck") and x["full"]:
             x["how"] = "人數卡住，前後都塞滿 → 當作塞滿；" + x["how"]
+    return seq
+
+
+def jhs_red_left(seq):
+    """士林國中：離開國中是紅色就算有人留下（12/2 團隊：國中排隊的人不喜歡太擠，車還沒塞滿、變紅就不上了）。
+    例：12/2 09:31 EAA-063 離開國中 48 人紅色，現場國中有人排隊。原本要「到士林站 ≥60 人＋下一台也塞滿」，7 天早上少算 10 台。
+    留幾人看不出來，至少 LEFT_MIN；原本推估比較多的照用"""
+    for x in seq:
+        if x["level"] == 3 and x["left"] <= 0:
+            x["left"], x["how"] = float(LEFT_MIN), "國中離站紅色 → 算有人留下（國中的人不喜歡太擠，紅色就不上）"
     return seq
 
 
@@ -815,7 +828,7 @@ def main():
         write(os.path.join(p.OUT_DIR, f"557班距異常事件_{tag}.csv"), ev)
         write(os.path.join(p.OUT_DIR, f"557車程時段表_{tag}.csv"), ride_table(days), f"站牌到東吳的車程，{len(days)} 天全部資料")
         write(os.path.join(p.OUT_DIR, f"557人數推估排隊_{tag}.csv"), queue_table(days),
-              f"塞滿的車（士林站：離開士林站 ≥{FULL} 人；國中：離開國中紅色且離開士林站 ≥{FULL} 人）：下一台也塞滿，或下一台比平常多上超過 {NOISE} 人，才算有人留下")
+              f"塞滿的車（士林站：離開士林站 ≥{FULL} 人）：下一台也塞滿，或下一台比平常多上超過 {NOISE} 人，才算有人留下；國中：離開國中紅色就算有人留下")
         write(os.path.join(p.OUT_DIR, f"557要等幾台時段表_{tag}.csv"), skip_slots(days), f"用人數推估：到站牌的人要等掉幾台（{len(days)} 天每分鐘）")
     if a.only != "分析":
         res = exam(days)

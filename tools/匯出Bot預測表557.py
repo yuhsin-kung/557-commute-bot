@@ -59,6 +59,78 @@ def tables(days):
     return hw, wait, ride, skip
 
 
+_lspec = importlib.util.spec_from_file_location("learn557", os.path.join(HERE, "學習557.py"))
+LEARN = importlib.util.module_from_spec(_lspec)
+_lspec.loader.exec_module(LEARN)
+
+# 車上人數（機器學習，12/1）：學習557.py 的擁擠模型，5 天輪流考試每天都比歷史準。
+#   early：不知道這台在國中上了幾人（幾點、跟前一台隔幾分、前一台離開士林站幾人）
+#   near ：車已經開過士林國中（再加上離開國中時的人數）
+CROWD_COLS = {"early": ["tod", "head", "prev"], "near": ["tod", "head", "prev", "jhs"]}
+CROWD_ERR = {"early": 7.2, "near": 5.7}   # 5 天輪流考試的平均差（人），557機器學習成績_2026-11-30.csv
+
+
+def tree_nodes(predictor):
+    """一棵樹 → [[特徵, 門檻, 左, 右, 葉子的值, 是不是葉子, 缺值走左邊], …]（第 0 個是樹根）"""
+    out = []
+    for n in predictor.nodes:
+        leaf = bool(n["is_leaf"])
+        out.append([int(n["feature_idx"]), round(float(n["num_threshold"]), 4) if not leaf else 0,
+                    int(n["left"]), int(n["right"]), round(float(n["value"]), 5) if leaf else 0, 1 if leaf else 0,
+                    1 if n["missing_go_to_left"] else 0])
+    return out
+
+
+def tree_predict(model, x):
+    """跟 Bot（到校預估.gs 的 p557CrowdModel_）同一套走樹的方法，用來確認匯出的樹跟 sklearn 算的一樣"""
+    s = model["base"]
+    for nodes in model["trees"]:
+        i = 0
+        while not nodes[i][5]:
+            f, thr, left, right, _, _, miss = nodes[i]
+            v = x[f]
+            i = (left if miss else right) if v is None or v != v else (left if v <= thr else right)
+        s += nodes[i][4]
+    return s
+
+
+def crowd_models(days):
+    """用全部天數訓練兩個擁擠模型，轉成 Bot 用的樹；附幾個檢查點（Bot 的測試拿來比對）"""
+    rows = [r for d in days for r in LEARN.crowd_rows(LEARN.load_trips(d))]
+    out = {}
+    for name, cols in CROWD_COLS.items():
+        X = [[r[c] for c in cols] for r in rows]
+        m = LEARN.gbr().fit(X, [r["y"] for r in rows])
+        model = {"cols": cols, "err": CROWD_ERR[name], "n": len(rows),
+                 "base": round(float(np.ravel(m._baseline_prediction)[0]), 5),
+                 "trees": [tree_nodes(it[0]) for it in m._predictors]}
+        checks = [[570, 6, 50] + ([30] if name == "near" else []), [480, 10, 40] + ([20] if name == "near" else []),
+                  [600, 4, None] + ([None] if name == "near" else [])]
+        model["checks"] = []
+        for x in checks:
+            want = float(m.predict([[np.nan if v is None else v for v in x]])[0])
+            got = tree_predict(model, x)
+            assert abs(want - got) < 0.05, f"{name} 匯出的樹算出 {got}，sklearn 是 {want}"
+            model["checks"].append([x, round(want, 2)])
+        out[name] = model
+    return out, len(rows)
+
+
+def write_crowd_gs(path, days, models):
+    gs = f"""/**
+ * 557 車上人數（機器學習）：tools/匯出Bot預測表557.py 自動產生，不要手改（改了重跑程式）。
+ * 資料：{'、'.join(days)} 的監測（平常日）。模型：學習557.py 的擁擠模型（梯度提升樹），預測這台「離開捷運士林站時車上幾人」。
+ *   early：還不知道這台在國中上了幾人 → 用幾點（從 0 點算的分鐘）、跟前一台隔幾分、前一台離開士林站幾人
+ *   near ：車已經開過士林國中 → 再加上離開國中時的人數
+ * 每棵樹：[[特徵, 門檻, 左, 右, 葉子的值, 是不是葉子, 缺值走左邊], …]；預測＝base＋每棵樹葉子的值加總。
+ * checks：sklearn 算的答案，Bot 的測試拿來確認走樹的方法沒寫錯。err：5 天輪流考試的平均差（人）。
+ */
+const P557_CROWD = {json.dumps(models, ensure_ascii=False, separators=(",", ":"))};
+"""
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(gs)
+
+
 def dump(obj):
     return json.dumps(obj, ensure_ascii=False).replace("], [", "],[").replace('"], "', '"],\n  "').replace('": [[', '": [\n    [')
 
@@ -99,6 +171,10 @@ def main():
     days = [V.Day(d) for d in a.days]
     hw, wait, ride, skip = tables(days)
     write_gs(a.out, days, hw, wait, ride, skip)
+    models, n = crowd_models(a.days)
+    crowd_out = os.path.join(os.path.dirname(a.out), "擁擠模型557.gs")
+    write_crowd_gs(crowd_out, [d[5:] for d in a.days], models)
+    print("車上人數模型：", n, "班訓練，", {k: len(m["trees"]) for k, m in models.items()}, "棵樹 →", os.path.abspath(crowd_out))
     for stop in V.STOPS:
         print(stop, "班距", len(hw[stop]), "筆；等車表", len(wait[stop]), "格；車程", len(ride[stop]), "筆；上不去",
               [r for r in skip[stop] if r[1]])

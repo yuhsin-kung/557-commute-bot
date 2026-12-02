@@ -165,6 +165,19 @@ class TripTest(unittest.TestCase):
         self.assertEqual(m.crowd_at(reports[:1], m.MRT, t("07:53:00"), None)[1], None)
         self.assertEqual(m.crowd_at([], m.MRT, t("07:53:00"), t("07:54:00")), (None, None))
 
+    def test_crowd_at_long_dwell_report_is_departure(self):
+        """停很久、離站後沒回報，只有快開走時的回報：那是離站人數（12/2 EAA-063 國中 09:31 進站、09:34 離站，只有 09:33:59 的 48 人）"""
+        c = lambda hms, n: {"站牌ID": m.JHS, "回報時間": "2026-12-02 " + hms, "車上人數": str(n), "擁擠等級": "3"}
+        t = lambda hms: datetime.strptime("2026-12-02 " + hms, "%Y-%m-%d %H:%M:%S")
+        late = [c("09:33:59", 48), c("09:34:02", 48)]
+        self.assertEqual(m.crowd_at(late, m.JHS, t("09:31:13"), t("09:34:02")), (None, late[-1]))
+        # 進站時也有回報：進站那筆照樣是進站人數
+        both = [c("09:31:15", 2)] + late
+        self.assertEqual(m.crowd_at(both, m.JHS, t("09:31:13"), t("09:34:02")), (both[0], late[-1]))
+        # 停很短：照舊當進站人數
+        short = [c("09:31:40", 2)]
+        self.assertEqual(m.crowd_at(short, m.JHS, t("09:31:13"), t("09:31:42")), (short[0], None))
+
     def test_missed_mrt_still_counted(self):
         """士林站漏抓但後面的站有紀錄：這班還是要算（不然間隔會算大），用士林國中離站時間代替並註記"""
         events, crowds = run([snapshot(b) for b in TRIP if b[2].split(",")[7] != m.MRT])

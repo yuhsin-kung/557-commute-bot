@@ -90,6 +90,8 @@ EXCEL_EVERY_SECONDS = 60
 A3_WINDOW = timedelta(minutes=3)    # 離站後幾分鐘內回報的人數才算「離開這一站」的
 A3_EARLY = timedelta(seconds=10)    # 進站紀錄可能比人數回報晚幾秒
 A3_SPLIT = timedelta(seconds=5)     # 離站後 5 秒內的回報當成還在站上（進站那次）
+A3_LONG_DWELL = timedelta(seconds=60)  # 停站超過 1 分鐘、進站 1 分鐘後才有的回報：已經上了很多人
+A3_NEAR_LEAVE = timedelta(seconds=30)  # 離站前 30 秒內的回報，離站後又沒有回報 → 當離站人數
 # 在東吳（校內）的回報分兩種，都標成東吳站：剛到站 40–70 秒內那次＝去程剩下的人；
 # 之後停 6–9 分鐘讓學生上車，開走前那次已經包含放學上車的人（EAA-066：到站 6 人 → 開走前 65 人）。
 # 所以抓「剛到東吳時的人數」只看到站後 90 秒內
@@ -667,6 +669,13 @@ def crowd_at(crowds, stop, arrived, left):
         start = arrived - A3_EARLY if arrived else left - A3_WINDOW
         before = [c for c in here if start <= crowd_time(c) < split]
         after = [c for c in here if split <= crowd_time(c) <= left + A3_WINDOW]
+        if not after and before and arrived and left - arrived >= A3_LONG_DWELL:
+            # 停很久、離站後沒有回報，只有快開走時的一筆：那筆已經算到大部分上車的人，是離站人數，不是進站人數
+            # 例：2026/12/2 EAA-063 09:31:13 開進士林國中、09:34:02 離站，只有 09:33:59 一筆 48 人（開進來時車上 2 人）
+            last = before[-1]
+            if left - crowd_time(last) <= A3_NEAR_LEAVE and crowd_time(last) - arrived >= A3_LONG_DWELL:
+                first = before[0] if crowd_time(before[0]) - arrived < A3_LONG_DWELL else None
+                return first, last
         return (before[0] if before else None), (after[-1] if after else None)
     # 只抓到進站、沒抓到離站：第一筆當進站時，之後隔 5 秒以上的最後一筆當離站後
     near = [c for c in here if arrived - A3_EARLY <= crowd_time(c) <= arrived + A3_WINDOW + A3_WINDOW]

@@ -460,3 +460,80 @@ test('沒有 557 預測的時段（假日、07:00–18:30 以外）：捷運那�
   assert.ok(words.includes('01 前往士林站') && !words.includes('02 前往 557 站牌'), words.join('、'));
   assert.ok(words.includes('預計抵達士林站時間'), words.join('、'));
 });
+
+// ===== 車上人數（機器學習，12/1） =====
+const DYNA_HEAD = ['記錄時間', '車牌', '方向', '站代號', '站名', '到站/離站', '發生時間', '擁擠等級', '車上人數'];
+const t925 = s => new Date('2026-11-25T' + s + '+08:00');
+function crowdEnv(rows, on = true) {
+  const env = loadBot(ALL, on ? { P557_CROWD_ON: '1' } : {});
+  env.call('cpSheet_', '557動態紀錄', DYNA_HEAD);
+  rows.forEach(r => env.sheets['557動態紀錄'].appendRow([t925('09:30:00'), r[0], '往東吳', r[1], '', r[2], t925(r[3]), '', r[4]]));
+  return env;
+}
+// 上一台 EAA-002 09:24:30 離開士林站 40 人；EAA-005 09:28 離開國中 30 人，還沒到士林站
+const LAST = [['EAA-002', '171188', '離站', '09:21:30', 25], ['EAA-002', '171189', '到站', '09:23:30', 30], ['EAA-002', '171189', '離站', '09:24:30', 40]];
+const COMING = [['EAA-005', '171188', '離站', '09:28:00', 30]];
+
+test('車上人數：Bot 走樹算出來的，跟 sklearn 一樣（匯出時存的檢查點）', () => {
+  const env = loadBot(ALL);
+  const M = plain(env.run('P557_CROWD'));
+  for (const name of ['early', 'near']) {
+    assert.equal(M[name].trees.length, 200);
+    for (const [x, want] of M[name].checks) {
+      const got = env.call('p557CrowdModel_', name, x);
+      assert.ok(Math.abs(got - want) < 0.05, `${name} ${JSON.stringify(x)}：Bot ${got}，sklearn ${want}`);
+    }
+  }
+});
+
+test('車上人數 near：車已經開過國中、你到站牌時還沒來 → 用離開國中的人數', () => {
+  const env = crowdEnv(LAST.concat(COMING));
+  const now = t925('09:30:00');
+  const b = plain(env.call('p557Bus_', t925('09:30:00'), now));
+  assert.equal(b.crowd.mode, 'near');
+  // 09:28 離開國中 + 3 分 → 09:31 到士林站（571 分），跟上一台隔 6.5 分，上一台 40 人，國中 30 人
+  assert.equal(b.crowd.n, Math.round(env.call('p557CrowdModel_', 'near', [571, 6.5, 40, 30])));
+  assert.equal(b.crowd.err, 5.7);
+  assert.ok(b.lines.some(l => l.includes('車上人數（AI 預測）：這台離開士林站時約 ' + b.crowd.n + ' 人')), b.lines.join('\n'));
+  const sec = plain(env.call('etaBusSection_', b));
+  assert.deepEqual(sec.rows, [['車上人數（AI 預測）', env.call('p557CrowdText_', b.crowd)]]);
+});
+
+test('車上人數 early：還沒有車開過國中、10 分鐘內到站牌 → 上一台之後的下一台', () => {
+  const env = crowdEnv(LAST);
+  const now = t925('09:30:00');
+  const b = plain(env.call('p557Bus_', t925('09:35:00'), now));
+  assert.equal(b.crowd.mode, 'early');
+  assert.equal(b.crowd.err, 7.2);
+  assert.ok(b.crowd.n >= 0 && b.crowd.n <= 75);
+});
+
+test('車上人數：認不出是哪一台就不給', () => {
+  const now = t925('09:30:00');
+  // 20 分鐘後才到站牌：中間可能先過別台
+  assert.equal(plain(crowdEnv(LAST).call('p557Bus_', t925('09:50:00'), now)).crowd, null);
+  // 開過國中那台 09:31 就到，你 09:40 才到站牌，趕不上
+  assert.equal(plain(crowdEnv(LAST.concat(COMING)).call('p557Bus_', t925('09:40:00'), now)).crowd, null);
+  // 沒有即時資料（出發時間規劃）
+  const b = plain(crowdEnv(LAST).call('p557Bus_', t925('09:35:00')));
+  assert.equal(b.crowd, null);
+  assert.deepEqual(plain(crowdEnv(LAST).call('etaBusSection_', b)).rows, []);
+  // 那台已經到士林站了：不算開過國中還沒到的車
+  const env = crowdEnv(LAST.concat(COMING, [['EAA-005', '171189', '到站', '09:29:30', 45]]));
+  const c = plain(env.call('p557Bus_', t925('09:30:00'), now)).crowd;
+  assert.notEqual(c && c.mode, 'near');
+});
+
+test('車上人數：沒開（指令碼屬性 P557_CROWD_ON 不是 1）就不給，卡片跟以前一樣', () => {
+  const env = crowdEnv(LAST.concat(COMING), false);
+  const b = plain(env.call('p557Bus_', t925('09:30:00'), t925('09:30:00')));
+  assert.equal(b.crowd, null);
+  assert.ok(!b.lines.some(l => l.includes('車上人數')));
+  assert.deepEqual(plain(env.call('etaBusSection_', b)).rows, []);
+});
+
+test('車上人數：60 人以上寫「接近滿車」', () => {
+  const env = loadBot(ALL);
+  assert.equal(env.call('p557CrowdText_', { n: 46 }), '約 46 人');
+  assert.equal(env.call('p557CrowdText_', { n: 62 }), '約 62 人（接近滿車）');
+});

@@ -140,6 +140,124 @@ function p557LastPass_(stop, now) {
   return best;
 }
 
+// ===== 車上人數（機器學習，12/1）：預測「你要搭的那台」離開捷運士林站時車上幾人 =====
+// 模型在 擁擠模型557.gs（tools/匯出Bot預測表557.py 產生），5 天輪流考試每天都比只看歷史準（平均差 5.7–7.2 人）。
+// 只在認得出是哪一台時才給：
+//   near ：有一台車已經開過士林國中、還沒到士林站，而且你到站牌時它還沒來 → 用它離開國中的人數
+//   early：還沒有車開過國中，你 10 分鐘內就到站牌 → 你要搭的就是上一台之後的下一台
+const P557_CROWD_CODE = { mrt: '171189', jhs: '171188', next: '171190' };
+const P557_JHS_TO_MRT = 3;     // 國中 → 捷運士林站約 3 分（5 天中位數 3.1 分）
+const P557_CROWD_AHEAD = 10;   // early 只在 10 分鐘內到站牌時給（再晚，中間可能還會先過一台）
+const P557_FULL = 65;          // 實測 64–67 人就滿
+
+/** 走樹：P557_CROWD[name] 對 x（陣列，null＝不知道）的預測 */
+function p557CrowdModel_(name, x) {
+  const m = P557_CROWD[name];
+  let s = m.base;
+  m.trees.forEach(nodes => {
+    let i = 0;
+    while (!nodes[i][5]) {
+      const v = x[nodes[i][0]];
+      i = v == null || v !== v ? (nodes[i][6] ? nodes[i][2] : nodes[i][3]) : (v <= nodes[i][1] ? nodes[i][2] : nodes[i][3]);
+    }
+    s += nodes[i][4];
+  });
+  return s;
+}
+
+/** 最近 60 分鐘往東吳的到站／離站紀錄 [{ bus, stop, arrived, at（毫秒）, riders（數字或 null） }]：先看 557動態紀錄，沒有就抓網站。快取 30 秒 */
+function p557Recent_(now) {
+  const cache = CacheService.getScriptCache();
+  const key = 'p557_recent_' + Math.floor(now.getTime() / 30000);
+  const hit = cache.get(key);
+  if (hit) return JSON.parse(hit);
+  const from = now.getTime() - P557_LAST_MIN * 60000;
+  const num = v => (v === '' || v == null || !isFinite(Number(v)) ? null : Number(v));
+  let out = [];
+  const keep = e => { if (e.at <= now.getTime() && e.at >= from) out.push(e); };
+  try {
+    const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('557動態紀錄');
+    const n = sheet ? sheet.getLastRow() : 0;
+    if (n > 1) {
+      sheet.getRange(Math.max(2, n - 299), 1, Math.min(300, n - 1), 9).getValues().forEach(r => {
+        if (r[2] !== '往東吳') return;
+        const at = r[6] instanceof Date ? r[6] : new Date(r[6]);
+        keep({ bus: String(r[1]), stop: String(r[3]), arrived: r[5] === '到站', at: at.getTime(), riders: num(r[8]) });
+      });
+    }
+  } catch (e) {
+    console.error('557動態紀錄讀不到：' + e);
+  }
+  if (!out.length) {
+    try {
+      const res = UrlFetchApp.fetch(DYNA_URL, { muteHttpExceptions: true }); // 到站紀錄.gs
+      if (res.getResponseCode() === 200) {
+        dynaParse_(JSON.parse(res.getContentText()), now).events.forEach(e => {
+          if (e.dir === '往東吳') keep({ bus: e.bus, stop: e.stop, arrived: e.arrived, at: e.at.getTime(), riders: num(e.riders) });
+        });
+      }
+    } catch (e) {
+      console.error('557 動態抓不到：' + e);
+    }
+  }
+  out.sort((a, b) => a.at - b.at);
+  cache.put(key, JSON.stringify(out), 30);
+  return out;
+}
+
+/**
+ * 你在 atStop 走到捷運士林站站牌，要搭的那台離開士林站時大約幾人。r 是 p557Predict_ 的結果（early 用第一台的中位數當到站時間）。
+ * 回傳 { n, mode: 'near'|'early', err }；認不出是哪一台、或沒有模型就回 null
+ */
+function p557Crowd_(atStop, now, r) {
+  // 12/1 團隊決定先不用：指令碼屬性 P557_CROWD_ON 設成 1 才開（也要貼上 擁擠模型557.gs）
+  if (PROPS.getProperty('P557_CROWD_ON') !== '1') return null;
+  if (!now || typeof P557_CROWD === 'undefined' || !r) return null;
+  const C = P557_CROWD_CODE;
+  const ev = p557Recent_(now);
+  const min = ms => mrtMinuteOfDay_(new Date(ms)); // 捷運到站牌.gs
+  // 上一台：最後一台過士林站（或剛到下一站，往前推 1 分）的車；人數用它離開士林站時的人數，沒有就用下一站的
+  let last = null;
+  ev.forEach(e => {
+    if (e.stop !== C.mrt && e.stop !== C.next) return;
+    const t = e.stop === C.next ? e.at - 60000 : e.at;
+    if (!last || t > last.t) last = { bus: e.bus, t };
+  });
+  let prev = null;
+  if (last) {
+    const mine = ev.filter(e => e.bus === last.bus && e.riders != null && e.at >= last.t - 5 * 60000);
+    const left = mine.filter(e => e.stop === C.mrt && !e.arrived).pop() || mine.filter(e => e.stop === C.next).pop();
+    prev = left ? left.riders : null;
+  }
+  // 10 分鐘內離開國中、之後還沒到士林站的車（最早離開國中的那台會先到）
+  const reached = (bus, after) => ev.some(e => e.bus === bus && (e.stop === C.mrt || e.stop === C.next) && e.at >= after);
+  let coming = null;
+  ev.forEach(e => {
+    if (e.stop !== C.jhs || e.arrived || e.riders == null || e.at < now.getTime() - 10 * 60000 || reached(e.bus, e.at)) return;
+    if (!coming || e.at < coming.at) coming = e;
+  });
+  let x, mode;
+  if (coming) {
+    const arrive = coming.at + P557_JHS_TO_MRT * 60000;
+    if (atStop.getTime() > arrive + 60000) return null; // 這台你趕不上，要搭的是後面還沒開過國中的車
+    const tod = min(arrive);
+    x = [tod, last ? Math.max(0, (arrive - last.t) / 60000) : null, prev, coming.riders];
+    mode = 'near';
+  } else {
+    if ((atStop.getTime() - now.getTime()) / 60000 > P557_CROWD_AHEAD || !last) return null;
+    const tod = mrtMinuteOfDay_(atStop) + r.first[1];
+    x = [tod, tod - min(last.t), prev];
+    mode = 'early';
+  }
+  const n = Math.max(0, Math.min(75, Math.round(p557CrowdModel_(mode, x))));
+  return { n, mode, err: P557_CROWD[mode].err };
+}
+
+/** 卡片上的字：「約 46 人」，60 人以上加「接近滿車」 */
+function p557CrowdText_(c) {
+  return '約 ' + c.n + ' 人' + (c.n >= 60 ? '（接近滿車）' : '');
+}
+
 /**
  * 從這個站牌、atStop 這一刻開始等車，幾點到東吳（出發時間規劃、網頁用；不看即時資料）。
  * 回傳 { stop, peak, early, late, queuePct, text }：early＝搭上第一台的下限；late＝上限，第一台會留人 ≥15% 就用下一台的上限。查不到回 null
@@ -193,10 +311,13 @@ function p557Bus_(atStop, now) {
   // 尖峰一律建議走去國中（團隊 11/29 決定）：同一台車在國中先上車，不用跟捷運站一起排，到校時間一樣。
   // 尖峰＝這個時段捷運站第一台會留人 ≥10%（團隊對尖峰的定義：到站牌的第一台可能上不去）。
   // 卡片列出同一台車在國中留人的比例，跟捷運站並列。車先經過國中、約 3 分後才到捷運站，所以提醒要提早到
+  let crowd = null;
+  try { crowd = p557Crowd_(atStop, now || null, r); } catch (e) { console.error('車上人數算不出來：' + e); }
+  if (crowd) lines.splice(2, 0, `　車上人數（AI 預測）：這台離開士林站時${p557CrowdText_(crowd)}（滿車約 ${P557_FULL} 人，誤差約 ±${Math.round(crowd.err)} 人）`);
   const peak = qm >= 10;
   const tip = peak;
   if (tip) lines.push(`💡 尖峰建議走去士林國中站牌排：同一台車在國中先上車（國中留人約 ${qj}%，捷運站約 ${qm}%）；車約早 3 分經過國中，要提早到`);
-  return { lines, early: at(Math.floor(r.school[0])), late: at(Math.ceil(r.nextSchool[2])), peak, qm, qj, tip, how,
+  return { lines, early: at(Math.floor(r.school[0])), late: at(Math.ceil(r.nextSchool[2])), peak, qm, qj, tip, how, crowd,
     first: span(r.first), arrive: span(r.school), next: span(r.next), nextArrive: span(r.nextSchool), nextWait: gapText };
 }
 
@@ -308,6 +429,8 @@ function etaBusSection_(b, title, simple) {
   return {
     title: title || '02 557 搭乘建議', badge: '建議班次', big: b.first.replace(/^約 /, ''), bigNote: '預估進站時間', // 11/29 團隊設計稿：說明精簡（上一班推算或歷史，寫在純文字版）
     queue: { pct: b.qm, busy: b.qm >= 10, note: b.qm >= 10 ? '可能需要排隊，若沒搭上可搭下一班。' : '大多可以直接上車。' },
+    // 車上人數（AI 預測，12/1）：認得出是哪一台才有
+    rows: b.crowd ? [['車上人數（AI 預測）', p557CrowdText_(b.crowd)]] : [],
     // simple（預估到達時間，11/29 設計稿）：下一班只列預計抵達東吳
     subTitle: '下一班備選', subRows: simple ? [['預計抵達東吳', b.nextArrive.replace(/^約 /, '')]]
       : [['進站時間', '這台之後約 ' + b.nextWait], ['抵達東吳', b.nextArrive.replace(/^約 /, '')]],
